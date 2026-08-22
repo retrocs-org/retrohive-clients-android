@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Reading a barcode off a box.
+         Requested at the moment of scanning rather than at launch: an app that
+         asks for the camera on first run, before showing anything, is one people
+         refuse. `required="false"` so a device without a camera can still
+         install and use everything else. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:name=".RetroHiveApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="RetroHive"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.RetroHive">
+
+        <!--
+          No cleartext traffic.
+
+          A Let's Encrypt certificate needs no exception, and an app that trusts
+          anything is a decision made once and forgotten. BUILD.md says how to
+          allow it temporarily for a plain-HTTP server on your own network.
+
+          allowBackup is off because the local copy is somebody's collection and
+          the encrypted token store does not survive a restore to another device
+          anyway - a backup that restores half of a signed-in state is worse than
+          one that restores none of it.
+        -->
+        <!--
+          The launcher entry is an alias, not the activity.
+
+          Android has no equivalent of setAlternateIconName: an icon belongs to
+          the component the launcher points at, and the only way to change it is
+          to point the launcher at a different component. So there are four
+          aliases for one activity, exactly one enabled at a time, and switching
+          means enabling the new one and disabling the old.
+
+          MainActivity itself is therefore NOT exported and carries no LAUNCHER
+          filter - if it did, the app would appear twice in the drawer.
+        -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity-alias
+            android:name=".ui.IconVivid"
+            android:targetActivity=".ui.MainActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:label="RetroHive"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.IconLight"
+            android:targetActivity=".ui.MainActivity"
+            android:icon="@mipmap/ic_launcher_light"
+            android:label="RetroHive"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.IconDeep"
+            android:targetActivity=".ui.MainActivity"
+            android:icon="@mipmap/ic_launcher_deep"
+            android:label="RetroHive"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.IconCandy"
+            android:targetActivity=".ui.MainActivity"
+            android:icon="@mipmap/ic_launcher_candy"
+            android:label="RetroHive"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>

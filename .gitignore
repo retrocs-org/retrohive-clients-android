@@ -1,0 +1,23 @@
+# Gradle and Studio
+#
+# `build/` also matches a file called BUILD on macOS, which is why the build
+# number lives in BUILDNUMBER here and not in BUILD as it does in the other
+# three repositories. Same reason Gradle could not create its own output
+# directory while that file existed.
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+
+# The wrapper jar is NOT ignored, deliberately.
+#
+# It is a binary, which is why it was, and the reasoning was that `gradle
+# wrapper` writes one anyway. But `gradlew` is committed and `gradlew` does not
+# run without the jar beside it - so ignoring it published a wrapper that fails
+# for everybody who clones, which is worse than a 60 KB file in the history.
+# Gradle's own advice is to commit the whole wrapper, and this is why.
+
+.DS_Store

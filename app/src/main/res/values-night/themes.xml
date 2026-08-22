@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The same window, in the dark.
+
+  This file is the whole of the DayNight behaviour the old theme name promised:
+  Android picks values-night when the system is in dark mode, so the launch
+  window is dark before Compose has drawn a pixel. Without it the app flashes
+  white on every cold start at night, which is the one moment a theme is actually
+  visible.
+-->
+<resources>
+    <style name="Theme.RetroHive" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/background_dark</item>
+    </style>
+</resources>

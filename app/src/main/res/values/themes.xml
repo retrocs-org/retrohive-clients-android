@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The theme the window starts in, before Compose draws anything.
+
+  The manifest used to name Theme.Material3.DynamicColors.DayNight, which does
+  not exist here: that style ships with com.google.android.material, and this app
+  depends on androidx.compose.material3 instead. The two are different libraries
+  with confusingly similar names - the Compose one is Kotlin, has no XML styles at
+  all, and is the right dependency for an app with no XML layouts. Resource
+  linking failed on every build because of it.
+
+  So the parent is a platform theme, which needs no dependency whatsoever. It
+  decides the window background and the system bars for the moment before the
+  first frame; everything after that is MaterialTheme in Kotlin, including
+  dynamic colour, which Compose reads from the wallpaper itself on Android 12
+  and later.
+
+  NoActionBar because Compose draws its own.
+-->
+<resources>
+    <style name="Theme.RetroHive" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/background_light</item>
+    </style>
+</resources>
