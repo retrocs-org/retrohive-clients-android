@@ -1,6 +1,13 @@
 # RetroHive for Android
 
-The Android client for a RetroHive instance. Kotlin, Compose. Licence not settled yet.
+The Android client for a RetroHive instance. Kotlin, Compose.
+
+**Licence: not settled.** This repository has no `LICENSE` file, which in
+practice means all rights reserved - nobody may copy, modify or redistribute it,
+whatever the rest of the project does. The engine and the web client are GPL
+v3.0; iOS is MIT, because the App Store's distribution terms are not compatible
+with the GPL. Google Play has no such conflict, so this one could go either way -
+GPL to match the server, or MIT to match its sibling.
 
 **Status: sign in, browse, edit, add, scan, photograph, look up.** Twenty screens - the browser
 and an entry's detail, editing and creation, the barcode scanner, photographs with their approval
@@ -42,3 +49,10 @@ make run       # boot an emulator, install, launch
 ```
 
 `BUILD.md` has the toolchain setup — JDK pinning, SDK detection, the emulator image.
+
+## Support
+
+RetroHive is free software and stays that way. If it saves you an afternoon of
+spreadsheet work, it keeps the coffee going:
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/R7P325M7NE)
