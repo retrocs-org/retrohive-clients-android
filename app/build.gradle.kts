@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "nu.noh.retrohive"
+    namespace = "org.retrocs.retrohive"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "nu.noh.retrohive"
+        applicationId = "org.retrocs.retrohive"
         // 26 rather than 21: it is where the API this uses stops needing
         // workarounds, and a phone older than that is not browsing a catalogue.
         minSdk = 26

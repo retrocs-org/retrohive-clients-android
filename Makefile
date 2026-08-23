@@ -11,7 +11,7 @@
 ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
 GRADLEW := $(ROOT)/gradlew
-PACKAGE := nu.noh.retrohive
+PACKAGE := org.retrocs.retrohive
 
 # How to start the app.
 #

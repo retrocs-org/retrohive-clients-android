@@ -30,13 +30,13 @@ compiler. Run the second when the first passes.
 emulator -avd retrohive &       # or start one from Studio's Device Manager
 adb devices                      # wait for it to appear as `emulator-5554  device`
 ./gradlew installDebug
-adb shell am start -n nu.noh.retrohive/nu.noh.retrohive.ui.IconVivid
+adb shell am start -n org.retrocs.retrohive/org.retrocs.retrohive.ui.IconVivid
 ```
 
 That last line names **`IconVivid`, not `MainActivity`**, and it will not work with the obvious
 name. The launcher entry is an `activity-alias` — one per app icon, exactly one enabled — and
 `MainActivity` itself is `exported="false"` with no LAUNCHER filter, because with both the app
-would appear twice in the drawer. `adb shell monkey -p nu.noh.retrohive 1` starts it without
+would appear twice in the drawer. `adb shell monkey -p org.retrocs.retrohive 1` starts it without
 needing to know that.
 
 **The keyboard does not work in the emulator.** An AVD made with `avdmanager create avd` and no
@@ -133,7 +133,7 @@ With an emulator running as well, Gradle installs to both. To pick one:
 adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`adb logcat --pid=$(adb shell pidof -s nu.noh.retrohive)` shows what the app is saying, which
+`adb logcat --pid=$(adb shell pidof -s org.retrocs.retrohive)` shows what the app is saying, which
 is where a crash on a real phone explains itself.
 
 The wrapper is committed, jar included. It used to be ignored on the reasoning that a binary

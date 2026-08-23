@@ -10,8 +10,8 @@
 # SerializationException or ClassNotFoundException on a model, this is where the
 # keep rule goes - and the rule to reach for first is:
 #
-#   -keep,includedescriptorclasses class nu.noh.retrohive.data.**$$serializer { *; }
-#   -keepclassmembers class nu.noh.retrohive.data.** { *** Companion; }
+#   -keep,includedescriptorclasses class org.retrocs.retrohive.data.**$$serializer { *; }
+#   -keepclassmembers class org.retrocs.retrohive.data.** { *** Companion; }
 #
 # Left commented rather than applied, because a keep rule nobody needs is dead
 # weight that silently stops the shrinker doing its job.
