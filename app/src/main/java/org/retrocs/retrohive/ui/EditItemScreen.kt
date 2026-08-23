@@ -1,6 +1,8 @@
 package org.retrocs.retrohive.ui
 
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -669,20 +671,28 @@ fun DayField(label: String, day: String, onDayChange: (String) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     val known = day.trim().isNotEmpty()
 
+    // The date, always reachable. There was a switch here and the day only
+    // appeared once it was on - two taps to record one, on a screen where
+    // somebody is already typing a price.
+    //
+    // Clearing is still possible and still deliberate: the cross beside a set
+    // day puts it back to nothing, which the engine reads as forgetting it.
+    // That is the rarer action, so it is the one that costs a tap.
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         if (known) {
             TextButton(onClick = { picking = true }) { Text(day) }
+            IconButton(onClick = { onDayChange("") }) {
+                Icon(Icons.Filled.Close, contentDescription = "Clear $label")
+            }
+        } else {
+            TextButton(onClick = {
+                // Today, so the picker opens somewhere sensible rather than in
+                // 1970, and one more tap adjusts it.
+                onDayChange(java.time.LocalDate.now().toString())
+                picking = true
+            }) { Text("Not recorded") }
         }
-        Switch(
-            checked = known,
-            onCheckedChange = { on ->
-                // Turning it on writes today, so the row below has something to
-                // show and the entry has something to save. Turning it off clears
-                // it, which the engine reads as forgetting the day.
-                onDayChange(if (on) java.time.LocalDate.now().toString() else "")
-            },
-        )
     }
 
     if (picking) {

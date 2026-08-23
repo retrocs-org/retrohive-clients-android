@@ -530,6 +530,86 @@ class ApiClient(
             get("tags", libraryId?.let { mapOf("library_id" to it.toString()) } ?: emptyMap())
         ).data
 
+    /** Every price recorded against an entry, newest first. */
+    suspend fun observations(itemId: Int): List<PriceObservation> =
+        json.decodeFromString(
+            PriceObservationList.serializer(), get("items/$itemId/observations")
+        ).data
+
+    /**
+     * Record a price somebody has just seen.
+     *
+     * Only the amount is required. The engine fills the rest sensibly - today,
+     * the instance's currency, and the band the entry's completeness implies -
+     * so a form that asks four questions when somebody wants to type one number
+     * is a form nobody uses standing at a stall.
+     */
+    suspend fun addObservation(
+        itemId: Int,
+        amount: Double,
+        currency: String? = null,
+        band: String? = null,
+        observedOn: String? = null,
+    ) {
+        postJson("items/$itemId/observations", buildJsonObject {
+            put("amount", JsonPrimitive(amount))
+            currency?.takeIf { it.isNotBlank() }?.let { put("currency", JsonPrimitive(it)) }
+            band?.takeIf { it.isNotBlank() }?.let { put("band", JsonPrimitive(it)) }
+            observedOn?.takeIf { it.isNotBlank() }?.let { put("observed_on", JsonPrimitive(it)) }
+        })
+    }
+
+    /** Remove one, whether it was typed or fetched. */
+    suspend fun removeObservation(id: Int) {
+        postJson("observations/$id", buildJsonObject { }, "DELETE")
+    }
+
+    /** Who is on a library, owner first. */
+    suspend fun libraryMembers(libraryId: Int): List<LibraryMember> =
+        json.decodeFromString(
+            LibraryMemberList.serializer(), get("libraries/$libraryId/members")
+        ).data
+
+    /**
+     * Everybody who could be invited.
+     *
+     * The whole directory rather than a search: an instance has a handful of
+     * accounts, and a picker that has to be typed into before it shows anybody
+     * is worse than a list on a phone.
+     */
+    suspend fun directory(): List<DirectoryPerson> =
+        json.decodeFromString(DirectoryList.serializer(), get("directory")).data
+
+    /**
+     * Invite somebody, at a level this library hands out.
+     *
+     * They arrive as `pending` and it is theirs to accept - which is why this is
+     * an invitation rather than a grant.
+     */
+    suspend fun inviteToLibrary(libraryId: Int, userId: Int, access: String) {
+        postJson("libraries/$libraryId/members", buildJsonObject {
+            put("user_id", JsonPrimitive(userId))
+            put("access", JsonPrimitive(access))
+        })
+    }
+
+    /**
+     * Change what somebody may do, once they have accepted.
+     *
+     * The engine refuses this for an invitation nobody has answered, so a screen
+     * should not offer it before then.
+     */
+    suspend fun setLibraryAccess(libraryId: Int, userId: Int, access: String) {
+        postJson("libraries/$libraryId/members/$userId", buildJsonObject {
+            put("access", JsonPrimitive(access))
+        }, "PATCH")
+    }
+
+    /** Take somebody off, or withdraw an invitation they have not answered. */
+    suspend fun removeFromLibrary(libraryId: Int, userId: Int) {
+        postJson("libraries/$libraryId/members/$userId", buildJsonObject { }, "DELETE")
+    }
+
     /** The sign-ins on this account, newest first. */
     suspend fun tokens(): List<AppToken> =
         json.decodeFromString(AppTokenList.serializer(), get("tokens")).data

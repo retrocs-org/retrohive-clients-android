@@ -20,8 +20,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.retrocs.retrohive.data.Item
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import org.retrocs.retrohive.data.ItemImage
 import org.retrocs.retrohive.data.ItemLink
 import org.retrocs.retrohive.data.ItemLinks
@@ -66,6 +69,8 @@ fun ItemDetailScreen(
     // Which set is open, and at which picture. One value rather than two flags,
     // so the two strips cannot both think they are showing.
     var viewing by remember(itemId) { mutableStateOf<Pair<List<ItemImage>, Int>?>(null) }
+    /** The dialog for recording a price somebody has just seen. */
+    var addingPrice by remember(itemId) { mutableStateOf(false) }
     /** What this entry has been worth, per band. Empty until fetched. */
     var history by remember(itemId) { mutableStateOf<Map<String, List<PricePoint>>>(emptyMap()) }
 
@@ -407,6 +412,14 @@ fun ItemDetailScreen(
                         },
                     )
                 }
+
+                // Recording one, which is the thing a phone is for.
+                //
+                // Both apps have drawn this chart for months and neither could
+                // add a point to it. A price seen at a fair is worthless an hour
+                // later when it has been forgotten, and the engine has taken
+                // manual observations since the chart was built.
+                TextButton(onClick = { addingPrice = true }) { Text("Add a price…") }
             }
 
             // The publisher's, and yours - the same two sections the web client
@@ -448,6 +461,156 @@ fun ItemDetailScreen(
             shown.notes?.takeIf { it.isNotBlank() }?.let { Block("Notes", it) }
         }
     }
+
+    if (addingPrice) {
+        AddPriceDialog(
+            defaultCurrency = item?.valuation?.shown?.currency ?: item?.valuation?.currency,
+            onDismiss = { addingPrice = false },
+            onAdd = { value, currency, band, day ->
+                // `session.client()` here: every other `client` in this file is a
+                // local inside a LaunchedEffect, so the name is not in scope at
+                // this point in the composable.
+                val client = session.client() ?: return@AddPriceDialog
+                withContext(Dispatchers.IO) {
+                    client.addObservation(itemId, value, currency, band, day)
+                }
+                // Re-read so the new point is on the chart straight away, which
+                // is the whole reason for typing it in.
+                history = runCatching {
+                    withContext(Dispatchers.IO) { client.priceHistory(itemId) }
+                }.getOrDefault(history)
+                item = runCatching {
+                    withContext(Dispatchers.IO) { client.item(itemId) }
+                }.getOrDefault(item)
+                addingPrice = false
+            },
+        )
+    }
+}
+
+/**
+ * Recording a price somebody has just seen.
+ *
+ * One field is required and the rest are optional on purpose: the engine fills
+ * them sensibly - today, the instance's currency, and the band this copy's
+ * completeness implies - so a form that asks four questions when somebody wants
+ * to type one number is a form nobody uses standing at a stall.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddPriceDialog(
+    defaultCurrency: String?,
+    onDismiss: () -> Unit,
+    onAdd: suspend (Double, String?, String?, String?) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var amount by remember { mutableStateOf("") }
+    var currency by remember { mutableStateOf("") }
+    var band by remember { mutableStateOf("") }
+    var day by remember { mutableStateOf("") }
+    var bandOpen by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    // The bands the engine records prices for, in the order it lists them. An
+    // empty value means "as this copy is", which is what the engine assumes.
+    val bands = listOf(
+        "" to "As this copy is",
+        "loose" to "Loose",
+        "cib" to "Complete in box",
+        "new" to "Sealed",
+        "graded" to "Graded",
+        "box_only" to "Box only",
+        "manual_only" to "Manual only",
+    )
+
+    // A comma is a decimal point here: a Swedish keyboard gives a comma, and
+    // "400,50" typed at a fair should not be refused as nonsense.
+    val value = amount.replace(',', '.').toDoubleOrNull()
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Add a price") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it },
+                    label = { Text("Amount") },
+                    suffix = { Text(currency.ifBlank { defaultCurrency.orEmpty() }) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                ExposedDropdownMenuBox(bandOpen, { bandOpen = it }) {
+                    OutlinedTextField(
+                        value = bands.first { it.first == band }.second,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Condition") },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(bandOpen, { bandOpen = false }) {
+                        bands.forEach { (slug, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = { band = slug; bandOpen = false },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                // Three arguments, not two: DayField takes the current value as
+                // well as the change. Passing a trailing lambda alone compiles
+                // as a two-argument call that does not exist.
+                DayField("Seen on", day) { day = it }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = currency,
+                    onValueChange = { currency = it.uppercase() },
+                    label = { Text(defaultCurrency ?: "Currency") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                problem?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall,
+                         color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = (value ?: 0.0) > 0 && !saving,
+                onClick = {
+                    val v = value ?: return@TextButton
+                    saving = true
+                    problem = null
+                    scope.launch {
+                        try {
+                            onAdd(v, currency.ifBlank { null }, band.ifBlank { null },
+                                  day.ifBlank { null })
+                        } catch (e: Exception) {
+                            // The engine's own words: it knows whether the amount
+                            // was nothing, the band unknown, or the library
+                            // read-only for this account.
+                            problem = e.message ?: "That did not work."
+                        }
+                        saving = false
+                    }
+                },
+            ) { Text("Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+        },
+    )
 }
 
 /**

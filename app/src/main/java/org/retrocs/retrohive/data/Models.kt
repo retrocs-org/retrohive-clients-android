@@ -112,6 +112,16 @@ data class Library(
     val color: String? = null,
     @SerialName("photo_approval") val photoApproval: Boolean? = null,
     @SerialName("is_personal") val isPersonal: Boolean? = null,
+    /**
+     * The access levels this library will actually hand out.
+     *
+     * Read from the engine rather than listed here, because it varies: a
+     * personal library offers `["viewer"]` and nothing else, and inviting
+     * somebody as a contributor to one is refused with "That is not a level this
+     * library hands out". A picker with a fixed list would offer choices that
+     * fail on save.
+     */
+    @SerialName("invitable_levels") val invitableLevels: List<String> = emptyList(),
 ) {
     /**
      * Whether this account may change the library's own settings.
@@ -1026,3 +1036,69 @@ data class Tag(val id: Int, val name: String, val slug: String? = null)
 
 @Serializable
 data class TagList(val data: List<Tag> = emptyList())
+
+
+/**
+ * One price somebody saw, on a day, for a condition.
+ *
+ * `amount` is a String because the engine is not consistent: creating one
+ * answers `"400.00"` and listing them answers `400`. Decoding it as text takes
+ * either, and [value] parses it once for anything that needs a number - which is
+ * cheaper than making the server change under a client that already works.
+ */
+@Serializable
+data class PriceObservation(
+    val id: Int,
+    val amount: String? = null,
+    val currency: String? = null,
+    val band: String? = null,
+    @SerialName("observed_on") val observedOn: String? = null,
+    val source: String? = null,
+) {
+    val value: Double get() = amount?.toDoubleOrNull() ?: 0.0
+
+    /** Typed by a person, as against fetched from a price source. */
+    val isManual: Boolean get() = (source ?: "manual") == "manual"
+}
+
+@Serializable
+data class PriceObservationList(val data: List<PriceObservation> = emptyList())
+
+
+/**
+ * Somebody on a library, and what they may do with it.
+ *
+ * `status` is `pending` until they answer. The engine refuses to change the
+ * access of somebody who has not accepted - "That person has not accepted yet,
+ * so there is nothing to change" - so a screen has to show the difference rather
+ * than offer a control that will be refused.
+ */
+@Serializable
+data class LibraryMember(
+    @SerialName("user_id") val userId: Int,
+    val username: String,
+    @SerialName("display_name") val displayName: String? = null,
+    val access: String,
+    val status: String? = null,
+    @SerialName("granted_at") val grantedAt: String? = null,
+) {
+    val name: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
+    val hasAccepted: Boolean get() = (status ?: "accepted") == "accepted"
+    val isOwner: Boolean get() = access == "owner"
+}
+
+@Serializable
+data class LibraryMemberList(val data: List<LibraryMember> = emptyList())
+
+/** An account that could be invited: id, name, nothing else. */
+@Serializable
+data class DirectoryPerson(
+    val id: Int,
+    val username: String,
+    @SerialName("display_name") val displayName: String? = null,
+) {
+    val name: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
+}
+
+@Serializable
+data class DirectoryList(val data: List<DirectoryPerson> = emptyList())

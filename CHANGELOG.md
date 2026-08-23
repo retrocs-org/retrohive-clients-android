@@ -17,12 +17,14 @@
 - Metadata lookups with a review step
 - Valuation lookups
 - A price chart against what was paid
+- Record a price you have just seen
 - Purchase and sale, each with a date picker and its own currency
 - Instance libraries
 - Instance users
 - Instance statistics
 - Instance logs
 - Library settings, for libraries you own
+- Invite people to a library, change what they may do, and remove them
 - Profile and notification preferences, with name, email and password editable
 - API tokens
 - Accept or decline a library invitation
