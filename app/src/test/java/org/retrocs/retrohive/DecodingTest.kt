@@ -200,7 +200,11 @@ class DecodingTest {
             "retrohive.example" to "https://retrohive.example/api/v1",
             "https://retrohive.example" to "https://retrohive.example/api/v1",
             "https://retrohive.example/" to "https://retrohive.example/api/v1",
-            "http://192.168.1.10:8080" to "http://192.168.1.10:8080/api/v1",
+            // Refused now, and deliberately: Android blocks cleartext, so a
+            // plain-http address that this accepted failed at the request with a
+            // message that said nothing about why.
+            "http://192.168.1.10:8080" to null,
+            "http://retrohive.example" to null,
             // Somebody who pasted the API address rather than the instance one.
             "https://retrohive.example/api/v1" to "https://retrohive.example/api/v1",
             "  retrohive.example  " to "https://retrohive.example/api/v1",

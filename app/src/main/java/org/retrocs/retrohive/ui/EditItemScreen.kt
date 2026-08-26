@@ -3,6 +3,9 @@ package org.retrocs.retrohive.ui
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,6 +15,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.ExperimentalComposeUiApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,7 +39,7 @@ import org.retrocs.retrohive.net.ApiClient
  * deciding the value of every field it does not show, and the first time the
  * server grew one, a save from a phone would quietly clear it.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditItemScreen(
     session: Session,
@@ -61,6 +65,10 @@ fun EditItemScreen(
      * would add a step the server does not.
      */
     var tags by remember(itemId) { mutableStateOf("") }
+    var selectedTags by remember(itemId) { mutableStateOf<List<Tag>>(emptyList()) }
+    var tagSearch by remember { mutableStateOf("") }
+    var tagDropdownOpen by remember { mutableStateOf(false) }
+    var allTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     /**
      * What was paid, and in what money.
      *
@@ -127,6 +135,13 @@ fun EditItemScreen(
                 withContext(Dispatchers.IO) { client.currencies() }
             }.getOrDefault(emptyList())
             places = withContext(Dispatchers.IO) { client.locations(libraryId) }
+            allTags = runCatching {
+                withContext(Dispatchers.IO) { client.tags(libraryId) }
+            }.getOrDefault(emptyList())
+            selectedTags = fetched.tags.map { tagSlug ->
+                allTags.firstOrNull { it.name == tagSlug || it.slug == tagSlug }
+                    ?: Tag(0, tagSlug)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiClient.SignedOut) {
@@ -354,15 +369,91 @@ fun EditItemScreen(
             TextButton(onClick = { makingLocation = true }) { Text("New location…") }
 
             Spacer(Modifier.height(20.dp))
-            OutlinedTextField(
-                value = tags,
-                onValueChange = { tags = it },
-                label = { Text("Tags") },
-                placeholder = { Text("big box, needs a case") },
-                supportingText = { Text("Separated by commas. New ones are made as you use them.") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Text("Tags", style = MaterialTheme.typography.labelLarge)
+            if (selectedTags.isNotEmpty()) {
+                FlowRow(Modifier.fillMaxWidth()) {
+                    selectedTags.forEach { tag ->
+                        AssistChip(
+                            onClick = {
+                                selectedTags = selectedTags - tag
+                                tags = selectedTags.joinToString(", ") { it.name }
+                            },
+                            label = { Text(tag.name) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Close, contentDescription = "Remove ${tag.name}",
+                                    modifier = Modifier.size(16.dp))
+                            },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            ExposedDropdownMenuBox(tagDropdownOpen, { tagDropdownOpen = it }) {
+                OutlinedTextField(
+                    value = tagSearch,
+                    onValueChange = {
+                        tagSearch = it
+                        tagDropdownOpen = it.isNotEmpty() || tagDropdownOpen
+                    },
+                    placeholder = { Text("Search or add tags") },
+                    supportingText = {
+                        Text("Separated by commas. New ones are made as you use them.")
+                    },
+                    trailingIcon = {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Tags")
+                    },
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        autoCorrect = false,
+                    ),
+                )
+                if (tagSearch.isNotEmpty() || tagDropdownOpen) {
+                    val filtered = allTags.filter {
+                        tagSearch.isEmpty() || it.name.contains(tagSearch, ignoreCase = true)
+                    }.filter { it !in selectedTags }
+                    ExposedDropdownMenu(
+                        expanded = tagDropdownOpen,
+                        onDismissRequest = {
+                            tagDropdownOpen = false
+                            if (tagSearch.trim().isNotEmpty() && tagSearch.trim() !in selectedTags.map { it.name }) {
+                                selectedTags = selectedTags + Tag(0, tagSearch.trim())
+                                tags = selectedTags.joinToString(", ") { it.name }
+                                tagSearch = ""
+                            }
+                        },
+                    ) {
+                        if (filtered.isEmpty()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (allTags.isNotEmpty()) "No matching tags"
+                                        else "No tags yet — type to create",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {},
+                            )
+                        } else {
+                            for (tag in filtered) {
+                                DropdownMenuItem(
+                                    text = { Text(tag.name) },
+                                    onClick = {
+                                        selectedTags = selectedTags + tag
+                                        tags = selectedTags.joinToString(", ") { it.name }
+                                        tagSearch = ""
+                                        tagDropdownOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(20.dp))
             OutlinedTextField(

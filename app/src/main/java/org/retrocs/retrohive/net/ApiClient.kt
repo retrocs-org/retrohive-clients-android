@@ -1,6 +1,10 @@
 package org.retrocs.retrohive.net
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerialInfo
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -10,6 +14,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -62,7 +67,17 @@ class ApiClient(
         fun apiRoot(typed: String): String? {
             var s = typed.trim()
             if (s.isEmpty()) return null
-            if (!s.startsWith("http://", true) && !s.startsWith("https://", true)) {
+            // `http://` typed on purpose is refused here rather than at connect
+            // time. Android blocks cleartext by default just as iOS does, and
+            // what somebody saw was a generic failure - the least helpful
+            // message available to a self-hoster whose instance is plainly
+            // answering. Refused rather than quietly upgraded: an instance that
+            // only serves http would then fail at the next step with a
+            // certificate error and no better explanation.
+            if (s.startsWith("http://", true)) {
+                return null
+            }
+            if (!s.startsWith("https://", true)) {
                 s = "https://$s"
             }
             s = s.trimEnd('/')
@@ -322,11 +337,16 @@ class ApiClient(
          * match nothing.
          */
         platform: String? = null,
+        /**
+         * One tag, by slug. The engine's filter compares against tag slugs.
+         */
+        tag: String? = null,
     ): Pair<List<Item>, Int> {
         val query = buildMap {
             domain?.let { put("domain", it.slug) }
             status?.let { put("status", it.slug) }
             platform?.let { put("platform", it) }
+            tag?.let { put("tag", it) }
             // Sent even for title, which is the engine's default anyway: a
             // request that says what it wants is one somebody reading a log can
             // understand without knowing what the server assumes.
@@ -530,6 +550,46 @@ class ApiClient(
             get("tags", libraryId?.let { mapOf("library_id" to it.toString()) } ?: emptyMap())
         ).data
 
+    /**
+     * A tag lives on the instance, not a library.
+     *
+     * The engine creates it on the spot when it appears on an item, but a
+     * phone should also be able to build the dictionary for other people to
+     * reach for - the same thing the web client does.
+     */
+    suspend fun createTag(name: String): Tag =
+        json.decodeFromString(
+            Envelope.serializer(Tag.serializer()),
+            postJson("tags", buildJsonObject { put("name", JsonPrimitive(name.trim())) })
+        ).data
+
+    /**
+     * Rename an existing tag.
+     *
+     * The slug is regenerated from the new name, which is how the engine
+     * keeps them in sync - sending only the name is enough.
+     */
+    suspend fun updateTag(id: Int, name: String): Tag =
+        json.decodeFromString(
+            Envelope.serializer(Tag.serializer()),
+            postJson("tags/$id", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, "PATCH")
+        ).data
+
+    /**
+     * Remove a tag.
+     *
+     * The engine refuses while any item still carries it, so this is only
+     * useful for tags that have never been used or have been cleared off
+     * every item first.
+     */
+    suspend fun deleteTag(id: Int) {
+        val url = ("$root/tags/$id").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        send(builder.build())
+    }
+
     /** Every price recorded against an entry, newest first. */
     suspend fun observations(itemId: Int): List<PriceObservation> =
         json.decodeFromString(
@@ -623,6 +683,15 @@ class ApiClient(
         send(builder.build())
     }
 
+    /** End every session on this account, including this one. */
+    suspend fun revokeAllTokens() {
+        val url = ("$root/tokens").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        send(builder.build())
+    }
+
     /**
      * The libraries this account belongs to, and what is waiting on an answer.
      *
@@ -641,6 +710,14 @@ class ApiClient(
     suspend fun answerInvitation(libraryId: Int, accept: Boolean) {
         postJson("libraries/$libraryId/invite/" + if (accept) "accept" else "decline",
                  buildJsonObject { })
+    }
+
+    suspend fun joinLibrary(libraryId: Int) {
+        postJson("libraries/$libraryId/join", buildJsonObject { })
+    }
+
+    suspend fun leaveLibrary(libraryId: Int) {
+        postJson("libraries/$libraryId/leave", buildJsonObject { })
     }
 
     suspend fun libraryAccess(): LibraryAccess {
@@ -1110,4 +1187,171 @@ class ApiClient(
 
     suspend fun item(id: Int): Item =
         json.decodeFromString(Envelope.serializer(Item.serializer()), get("items/$id")).data
+
+    // -----------------------------------------------------------------------
+    // Push notifications
+    // -----------------------------------------------------------------------
+
+    /**
+     * Register or update a push notification token.
+     *
+     * The backend matches on platform + token, so this is idempotent: sending the
+     * same token again simply refreshes its last_used_at timestamp.
+     */
+    suspend fun registerPushToken(req: PushTokenRequest) {
+        postJson("push/tokens", buildJsonObject {
+            put("platform", JsonPrimitive(req.platform))
+            put("token", JsonPrimitive(req.token))
+        })
+    }
+
+    /** List registered push tokens (for debugging / audit). */
+    suspend fun listPushTokens(): List<PushToken> =
+        json.decodeFromString(PushTokenList.serializer(), get("push/tokens")).data
+
+    /**
+     * Revoke a single push token.
+     *
+     * Used when the user signs out or when the token is no longer valid.
+     */
+    suspend fun revokePushToken(id: Int) {
+        val url = ("$root/push/tokens/$id").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        send(builder.build())
+    }
+
+    /** Revoke all push tokens for this account. */
+    suspend fun revokeAllPushTokens() {
+        val url = ("$root/push/tokens").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        send(builder.build())
+    }
+
+    /**
+     * Push token registration request.
+     *
+     * `platform` is "android" or "ios", and `token` is the FCM/APNs token string.
+     */
+    data class PushTokenRequest(
+        val platform: String,
+        val token: String,
+    )
+
+    /**
+     * A registered push token.
+     *
+     * Carries the platform and a redacted version of the token for display.
+     */
+    @Serializable
+    data class PushToken(
+        val id: Int,
+        val platform: String,
+        /** Redacted token for display (last 8 chars visible). */
+        val token: String,
+        val lastUsedAt: String?,
+        val createdAt: String,
+    )
+
+    @Serializable
+    private data class PushTokenEnvelope(
+        val data: List<PushToken>,
+    )
+
+    @Serializable
+    private data class PushTokenList(
+        val data: List<PushToken>,
+    )
+
+    // -----------------------------------------------------------------------
+    // Web push notifications
+    // -----------------------------------------------------------------------
+
+    /** Register a web push subscription. */
+    suspend fun registerWebPushSubscription(req: WebPushSubscriptionRequest): Int {
+        val response = postJson("push/web", buildJsonObject {
+            put("endpoint", JsonPrimitive(req.endpoint))
+            put("p256dh_key", JsonPrimitive(req.p256dhKey))
+            put("auth_key", JsonPrimitive(req.authKey))
+        })
+        val root = json.parseToJsonElement(response).jsonObject
+        val data = root["data"]?.let { it as? JsonObject }
+            ?: throw Failure("Web push registration missing data")
+        return (data["subscription_id"]?.let { it as? JsonPrimitive }?.intOrNull)
+            ?: throw Failure("Web push registration missing subscription_id")
+    }
+
+    /** Get web push subscriptions for the current user. */
+    suspend fun getWebPushSubscriptions(): List<WebPushSubscription> {
+        val response = get("push/web")
+        val list = json.decodeFromString(WebPushSubscriptionList.serializer(), response)
+        return list.data
+    }
+
+    /** Revoke a web push subscription. */
+    suspend fun revokeWebPushSubscription(id: Int) {
+        val url = ("$root/push/web/$id").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        send(builder.build())
+    }
+
+    /** Fetch the admin push dashboard data. */
+    suspend fun getPushDashboard(): PushDashboardData =
+        json.decodeFromString(Envelope.serializer(PushDashboardData.serializer()), get("admin/push")).data
+
+    @Serializable
+    data class WebPushSubscriptionRequest(
+        val endpoint: String,
+        val p256dhKey: String,
+        val authKey: String,
+    )
+
+    @Serializable
+    data class WebPushSubscription(
+        val id: Int,
+        val endpoint: String,
+        val createdAt: String,
+    )
+
+    @Serializable
+    private data class WebPushSubscriptionList(
+        val data: List<WebPushSubscription>,
+    )
+
+    @Serializable
+    data class PushDashboardData(
+        val counts: PushCounts,
+        val tokens: List<AdminPushToken>,
+    )
+
+    @Serializable
+    data class PushCounts(
+        val byPlatform: PushPlatformCounts,
+        val byRole: Map<String, Int>,
+        val totalTokens: Int,
+    )
+
+    @Serializable
+    data class PushPlatformCounts(
+        val fcm: Int,
+        val apns: Int,
+        val web: Int,
+    )
+
+    @Serializable
+    data class AdminPushToken(
+        val id: Int,
+        val platform: String,
+        val userId: Int,
+        val username: String,
+        val displayName: String?,
+        val role: String,
+        val registeredAt: String,
+        val lastUsedAt: String?,
+    )
 }

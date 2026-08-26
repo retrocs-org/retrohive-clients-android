@@ -2,6 +2,11 @@
 
 ## Android Studio
 
+**Needs Gradle 8.9 or later.** The Android Gradle Plugin is 8.7.3, which is the
+first version that compiles against SDK 35 - and 35 is what Google Play requires
+any upload to target. AGP 8.7 will not run on an older Gradle, and the error it
+gives names a minimum version rather than explaining why anything changed.
+
 1. **Open** this folder. Studio will fetch the Gradle wrapper and the dependencies on first
    sync — a few minutes once.
 2. **Run**, with any emulator or a phone in developer mode.

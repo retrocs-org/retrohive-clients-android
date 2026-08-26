@@ -2,18 +2,24 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.gms.google-services")
 }
 
 android {
     namespace = "org.retrocs.retrohive"
-    compileSdk = 34
+    // 35, because Play requires it.
+    //
+    // New apps and updates have had to target API 35 since 31 August 2025;
+    // Console rejects an upload below it. compileSdk moves with targetSdk - you
+    // cannot target an API you have not compiled against.
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "org.retrocs.retrohive"
         // 26 rather than 21: it is where the API this uses stops needing
         // workarounds, and a phone older than that is not browsing a catalogue.
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         // The build number, read from BUILDNUMBER at the root of this repository
         // rather than written here.
         //
@@ -65,13 +71,13 @@ android {
 }
 
 dependencies {
-    val compose = "1.6.8"
+    val compose = "1.5.14"
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.1")
     implementation("androidx.compose.ui:ui:$compose")
-    implementation("androidx.compose.material3:material3:1.2.1")
+    implementation("androidx.compose.material3:material3:1.3.1")
     // Extended rather than core.
     //
     // The four section icons - games, memory, film, music - are not in the core
@@ -127,6 +133,10 @@ dependencies {
     // The permission request, which is a Compose contract rather than the
     // activity-result plumbing by hand.
     implementation("androidx.activity:activity-compose:1.9.2")
+
+    // Firebase Cloud Messaging for push notifications.
+    implementation(platform("com.google.firebase:firebase-bom:32.7.0"))
+    implementation("com.google.firebase:firebase-messaging-ktx")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

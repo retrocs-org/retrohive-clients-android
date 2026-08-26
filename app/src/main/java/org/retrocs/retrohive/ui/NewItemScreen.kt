@@ -1,14 +1,27 @@
 package org.retrocs.retrohive.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import org.retrocs.retrohive.data.*
 import org.retrocs.retrohive.net.ApiClient
 
@@ -33,7 +47,7 @@ import org.retrocs.retrohive.net.ApiClient
  * side; here one picker answers two of them and cannot give an inconsistent
  * pair.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NewItemScreen(
     session: Session,
@@ -70,6 +84,11 @@ fun NewItemScreen(
     var status by remember { mutableStateOf(initialStatus) }
     var locationId by remember { mutableStateOf<Int?>(null) }
     var notes by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf("") }
+    var selectedTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
+    var tagSearch by remember { mutableStateOf("") }
+    var tagDropdownOpen by remember { mutableStateOf(false) }
+    var allTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
 
     var platforms by remember { mutableStateOf<List<Platform>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
@@ -103,6 +122,9 @@ fun NewItemScreen(
         }.getOrDefault(emptyList())
         places = runCatching {
             withContext(Dispatchers.IO) { client.locations(libraryId) }
+        }.getOrDefault(emptyList())
+        allTags = runCatching {
+            withContext(Dispatchers.IO) { client.tags(libraryId) }
         }.getOrDefault(emptyList())
         loading = false
     }
@@ -155,6 +177,10 @@ fun NewItemScreen(
             barcode.trim().takeIf { it.isNotEmpty() }?.let { put("barcode", JsonPrimitive(it)) }
             locationId?.let { put("location_id", JsonPrimitive(it)) }
             notes.trim().takeIf { it.isNotEmpty() }?.let { put("notes", JsonPrimitive(it)) }
+            tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                .takeIf { it.isNotEmpty() }?.let {
+                    put("tags", buildJsonArray { it.forEach { add(JsonPrimitive(it)) } })
+                }
         }
         saving = true
         problem = null
@@ -370,6 +396,108 @@ fun NewItemScreen(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            Spacer(Modifier.height(16.dp))
+            Text("Tags", style = MaterialTheme.typography.labelLarge)
+            if (selectedTags.isNotEmpty()) {
+                FlowRow(Modifier.fillMaxWidth()) {
+                    selectedTags.forEach { tag ->
+                        AssistChip(
+                            onClick = {
+                                selectedTags = selectedTags - tag
+                                tags = selectedTags.joinToString(", ") { it.name }
+                            },
+                            label = { Text(tag.name) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Close, contentDescription = "Remove ${tag.name}",
+                                    modifier = Modifier.size(16.dp))
+                            },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            ExposedDropdownMenuBox(tagDropdownOpen, { tagDropdownOpen = it }) {
+                OutlinedTextField(
+                    value = tagSearch,
+                    onValueChange = {
+                        tagSearch = it
+                        tagDropdownOpen = it.isNotEmpty() || tagDropdownOpen
+                    },
+                    placeholder = { Text("Search or add tags") },
+                    trailingIcon = {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Tags")
+                    },
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, 0) },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrect = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (tagSearch.trim().isNotEmpty()) {
+                            val filtered = allTags.filter {
+                                it.name.equals(tagSearch.trim(), ignoreCase = true)
+                            }
+                            if (filtered.isNotEmpty() && filtered[0] !in selectedTags) {
+                                selectedTags = selectedTags + filtered[0]
+                                tags = selectedTags.joinToString(", ") { it.name }
+                            } else if (tagSearch.trim().isNotEmpty() && tagSearch.trim() !in selectedTags.map { it.name }) {
+                                selectedTags = selectedTags + Tag(0, tagSearch.trim())
+                                tags = selectedTags.joinToString(", ") { it.name }
+                            }
+                            tagSearch = ""
+                        }
+                        tagDropdownOpen = false
+                    }),
+                )
+                if (tagSearch.isNotEmpty() || tagDropdownOpen) {
+                    val filtered = allTags.filter {
+                        tagSearch.isEmpty() || it.name.contains(tagSearch, ignoreCase = true)
+                    }.filter { it !in selectedTags }
+                    ExposedDropdownMenu(
+                        expanded = tagDropdownOpen,
+                        onDismissRequest = {
+                            tagDropdownOpen = false
+                            if (tagSearch.trim().isNotEmpty() && tagSearch.trim() !in selectedTags.map { it.name }) {
+                                selectedTags = selectedTags + Tag(0, tagSearch.trim())
+                                tags = selectedTags.joinToString(", ") { it.name }
+                                tagSearch = ""
+                            }
+                        },
+                    ) {
+                        if (filtered.isEmpty()) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (allTags.isNotEmpty()) "No matching tags"
+                                        else "No tags yet — type to create",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {},
+                            )
+                        } else {
+                            for (tag in filtered) {
+                                DropdownMenuItem(
+                                    text = { Text(tag.name) },
+                                    onClick = {
+                                        selectedTags = selectedTags + tag
+                                        tags = selectedTags.joinToString(", ") { it.name }
+                                        tagSearch = ""
+                                        tagDropdownOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             problem?.let {
                 Spacer(Modifier.height(12.dp))

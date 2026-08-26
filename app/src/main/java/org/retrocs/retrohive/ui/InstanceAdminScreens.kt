@@ -515,3 +515,222 @@ private fun StatLine(label: String, value: String, alarming: Boolean = false) {
         )
     }
 }
+
+private fun lastSeen(timestamp: String?): String {
+    if (timestamp == null || timestamp.isEmpty()) return "Never"
+    return try {
+        val formatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+        val date = formatter.parse(timestamp) ?: return timestamp
+        val relative = java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.US)
+        relative.format(date)
+    } catch (_: Exception) {
+        timestamp
+    }
+}
+
+/**
+ * Push notification dashboard for administrators.
+ *
+ * Shows device token counts by platform and role, and a list of active push tokens.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PushDashboardScreen(session: Session, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var data by remember { mutableStateOf<ApiClient.PushDashboardData?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var revokingId by remember { mutableStateOf<Int?>(null) }
+    var revocationError by remember { mutableStateOf<String?>(null) }
+
+    val filteredTokens = remember(data, search) {
+        val needle = search.trim().lowercase()
+        val tokens = data?.tokens ?: emptyList()
+        if (needle.isEmpty()) tokens else tokens.filter {
+            it.username.lowercase().contains(needle)
+                || (it.displayName?.lowercase() ?: "").contains(needle)
+                || it.platform.lowercase().contains(needle)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        scope.launch {
+            val client = session.client() ?: return@launch
+            loading = true
+            try {
+                data = withContext(Dispatchers.IO) { client.getPushDashboard() }
+                problem = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = e.message ?: "Failed to load push dashboard"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Push dashboard") },
+                navigationIcon = { Button(onClick = onDone) { Text("Done") } },
+                actions = {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = { Text("Search") },
+                        modifier = Modifier.width(200.dp),
+                        singleLine = true,
+                    )
+                },
+            )
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            when {
+                problem != null -> {
+                    Text(
+                        problem ?: "Unknown error",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                loading && (data?.tokens.isNullOrEmpty()) -> {
+                    Text(
+                        "Loading…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        // Counts summary
+                        item {
+                            Column {
+                                Text("Active devices", style = MaterialTheme.typography.titleSmall)
+                                Text("Total: ${data?.counts?.totalTokens ?: 0}")
+                                val cp = data?.counts?.byPlatform
+                                Text("FCM (Android): ${cp?.fcm ?: 0}")
+                                Text("APNs (iOS): ${cp?.apns ?: 0}")
+                                Text("Web Push: ${cp?.web ?: 0}")
+                            }
+                            Divider()
+                        }
+
+                        // By role
+                        item {
+                            Column {
+                                Text("By role", style = MaterialTheme.typography.titleSmall)
+                                data?.counts?.byRole?.toSortedMap()?.forEach { (role, count) ->
+                                    Text("$role: $count")
+                                }
+                            }
+                            Divider()
+                        }
+
+                        // Token list
+                        item {
+                            Text("Push tokens", style = MaterialTheme.typography.titleSmall)
+                        }
+
+                        items(filteredTokens, key = { it.id }) { token ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                            ) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            token.platform.uppercase(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            token.username,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            token.role,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            lastSeen(token.lastUsedAt),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Button(
+                                            onClick = { revokingId = token.id },
+                                            enabled = revokingId != token.id,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                            ),
+                                        ) {
+                                            Text(if (revokingId == token.id) "Revoking…" else "Revoke")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!loading && (data?.tokens.isNullOrEmpty() || filteredTokens.isEmpty())) {
+                            item {
+                                Text(
+                                    if (search.isEmpty()) "No active push tokens."
+                                    else "No tokens match \"$search\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            revocationError?.let { error ->
+                AlertDialog(
+                    onDismissRequest = { revocationError = null },
+                    title = { Text("Error") },
+                    text = { Text(error) },
+                    confirmButton = {
+                        Button(onClick = { revocationError = null }) { Text("OK") }
+                    },
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(revocationError) {
+        revocationError?.let { error ->
+            scope.launch {
+                try {
+                    val client = session.client() ?: return@launch
+                    revokingId?.let { id ->
+                        withContext(Dispatchers.IO) { client.revokePushToken(id) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    revocationError = e.message ?: "Failed to revoke token"
+                } finally {
+                    revokingId = null
+                }
+            }
+        }
+    }
+}
+

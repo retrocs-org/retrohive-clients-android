@@ -42,7 +42,16 @@ fun SignInScreen(session: Session, onSignedIn: () -> Unit) {
         if (!canSubmit) return
         val root = ApiClient.apiRoot(address)
         if (root == null) {
-            problem = "That does not look like a web address."
+            // Two refusals, two answers. "That does not look like a web address"
+            // is wrong for `http://retrohive.example`: the address is fine and
+            // the scheme is the problem, and Android will not make the request
+            // at all - so this is the only chance to say why.
+            problem = if (address.trim().startsWith("http://", true)) {
+                "This app can only reach an instance over https. " +
+                    "Ask whoever runs it for the https address."
+            } else {
+                "That does not look like a web address."
+            }
             return
         }
         busy = true

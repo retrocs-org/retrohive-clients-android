@@ -30,4 +30,6 @@
 - Accept or decline a library invitation
 - Appearance settings
 - Sign in with a password or an instance token
+- An https-only instance address, refused with a reason rather than a failed request
 - GPL v3.0, matching the engine and the web client
+- Targets API 35, which Google Play requires

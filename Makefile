@@ -55,7 +55,7 @@ AVD ?=
 
 # Gradle pinned to 8.7 by the wrapper: the Android plugin here is 8.5.2, which
 # requires it and does not run on Gradle 9.
-GRADLE_VERSION := 8.7
+GRADLE_VERSION := 8.9
 
 # Java 17, found rather than assumed.
 #
