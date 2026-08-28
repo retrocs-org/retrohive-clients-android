@@ -28,12 +28,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
 import org.retrocs.retrohive.data.ImageKind
 import org.retrocs.retrohive.data.MetadataImage
 import org.retrocs.retrohive.data.MetadataCandidate
 import org.retrocs.retrohive.data.MetadataField
 import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * Asking the instance's metadata sources about an entry.
@@ -57,6 +62,7 @@ fun LookupScreen(
      * would give - and the difference is which sources are asked.
      */
     kind: String = "details",
+    syncManager: SyncManager? = null,
 ) {
     var candidates by remember(itemId) { mutableStateOf<List<MetadataCandidate>>(emptyList()) }
     /**
@@ -112,7 +118,7 @@ fun LookupScreen(
     var problem by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    suspend fun <T> guarded(block: suspend () -> T): T? = try {
+    suspend fun <T> guarded(block: suspend () -> T, forQueue: String? = null): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
@@ -121,6 +127,17 @@ fun LookupScreen(
         onSignedOut()
         null
     } catch (e: Exception) {
+        if (forQueue != null) {
+            syncManager?.queue(forQueue, "apply", buildJsonObject {
+                put("itemId", JsonPrimitive(itemId))
+                put("candidateId", JsonPrimitive(chosen?.id ?: 0))
+                put("candidateVersion", JsonPrimitive(chosen?.id ?: 0))
+                put("fields", JsonArray(take.toList().map { JsonPrimitive(it) }))
+                put("art", JsonArray(takeArt.toList().map { JsonPrimitive(it) }))
+                put("prices", JsonPrimitive(takePrices && prices.isNotEmpty()))
+                put("kinds", JsonObject(artKind.mapKeys { it.key.toString() }.mapValues { JsonPrimitive(it.value) }))
+            }.toString())
+        }
         problem = e.message ?: "That did not work."
         null
     }
@@ -131,7 +148,7 @@ fun LookupScreen(
             itemTitle = runCatching {
                 withContext(Dispatchers.IO) { client.item(itemId).title }
             }.getOrDefault("")
-            val answer = guarded { withContext(Dispatchers.IO) { client.metadataSearch(itemId, kind) } }
+            val answer = guarded(block = { withContext(Dispatchers.IO) { client.metadataSearch(itemId, kind) } })
             if (answer != null) {
                 candidates = answer.results
                 consulted = answer.consulted
@@ -148,17 +165,18 @@ fun LookupScreen(
         scope.launch {
             val client = session.client()
             if (client != null) {
-                val answer = guarded {
+                val answer = guarded(block = {
                     withContext(Dispatchers.IO) { client.metadataPreview(itemId, candidate) }
-                }
+                })
                 if (answer != null) {
                     val rows = answer.first
+                    val imgs = answer.second
                     fields = rows
-                    images = answer.second
+                    images = imgs
                     // Everything not already here, because somebody looking up a
                     // release wants its artwork - that is most of why they are
                     // here.
-                    takeArt = answer.second.filter { !it.alreadyHere }.map { it.index }.toSet()
+                    takeArt = imgs.filter { !it.alreadyHere }.map { it.index }.toSet()
                     // Everything that fills a blank, and nothing that overwrites.
                     // The common case is an entry typed in a hurry, and the
                     // fields worth taking are the ones nobody got to - while
@@ -177,7 +195,7 @@ fun LookupScreen(
         applying = true
         problem = null
         scope.launch {
-            val done = guarded {
+            val done = guarded({
                 withContext(Dispatchers.IO) {
                     // Named, not positional.
                     //
@@ -193,7 +211,7 @@ fun LookupScreen(
                     )
                 }
                 true
-            }
+            }, "Metadata")
             if (done == true) onApplied()
             applying = false
         }

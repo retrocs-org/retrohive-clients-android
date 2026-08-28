@@ -30,6 +30,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.retrocs.retrohive.data.*
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * The photographs on an entry: what is there, and adding one.
@@ -46,6 +47,7 @@ fun PhotosScreen(
     itemId: Int,
     onDone: () -> Unit,
     onSignedOut: () -> Unit = {},
+    syncManager: SyncManager? = null,
 ) {
     val context = LocalContext.current
     var images by remember(itemId) { mutableStateOf<List<ItemImage>>(emptyList()) }
@@ -161,6 +163,17 @@ fun PhotosScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes != null) {
+                    syncManager?.queue("Photo", "create", buildJsonObject {
+                        put("itemId", JsonPrimitive(itemId))
+                        put("kind", JsonPrimitive(kind.slug))
+                        put("caption", JsonPrimitive(caption))
+                        put("data", JsonPrimitive(android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)))
+                    }.toString())
+                }
                 problem = e.message ?: "That did not work."
             }
             uploading = false
@@ -304,12 +317,17 @@ fun PhotosScreen(
                         onCover = {
                             scope.launch {
                                 val client = session.client() ?: return@launch
-                                runCatching {
+                                try {
                                     withContext(Dispatchers.IO) {
                                         client.updateImage(image.id, buildJsonObject {
                                             put("is_primary", JsonPrimitive(true))
                                         })
                                     }
+                                } catch (e: Exception) {
+                                    syncManager?.queue("Photo", "update", buildJsonObject {
+                                        put("id", JsonPrimitive(image.id))
+                                        put("is_primary", JsonPrimitive(true))
+                                    }.toString())
                                 }
                                 dirty = true
                 load()
@@ -318,8 +336,12 @@ fun PhotosScreen(
                         onDelete = {
                             scope.launch {
                                 val client = session.client() ?: return@launch
-                                runCatching {
+                                try {
                                     withContext(Dispatchers.IO) { client.deleteImage(image.id) }
+                                } catch (e: Exception) {
+                                    syncManager?.queue("Photo", "delete", buildJsonObject {
+                                        put("id", JsonPrimitive(image.id))
+                                    }.toString())
                                 }
                                 dirty = true
                 load()

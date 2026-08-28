@@ -21,9 +21,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.data.Tag
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * The tags this instance knows.
@@ -40,6 +43,7 @@ fun TagsScreen(
     session: Session,
     onDone: () -> Unit,
     onSignedOut: () -> Unit = {},
+    syncManager: SyncManager? = null,
 ) {
     var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -118,6 +122,10 @@ fun TagsScreen(
                                 session.signedOutByServer(e.message ?: "That session has ended.")
                                 onSignedOut()
                             } catch (e: Exception) {
+                                syncManager?.queue("Tag", "update", buildJsonObject {
+                                    put("id", kotlinx.serialization.json.JsonPrimitive(tag.id))
+                                    put("name", kotlinx.serialization.json.JsonPrimitive(newName))
+                                }.toString())
                                 problem = e.message ?: "That did not work."
                             }
                         }
@@ -153,6 +161,9 @@ fun TagsScreen(
                         session.signedOutByServer(e.message ?: "That session has ended.")
                         onSignedOut()
                     } catch (e: Exception) {
+                        syncManager?.queue("Tag", "create", buildJsonObject {
+                            put("name", JsonPrimitive(name))
+                        }.toString())
                         problem = e.message ?: "That did not work."
                     }
                 }
@@ -177,6 +188,10 @@ fun TagsScreen(
                         session.signedOutByServer(e.message ?: "That session has ended.")
                         onSignedOut()
                     } catch (e: Exception) {
+                        syncManager?.queue("Tag", "update", buildJsonObject {
+                            put("id", JsonPrimitive(tag.id))
+                            put("name", JsonPrimitive(newName))
+                        }.toString())
                         problem = e.message ?: "That did not work."
                     }
                 }
@@ -202,6 +217,7 @@ fun TagsScreen(
                             session.signedOutByServer(e.message ?: "That session has ended.")
                             onSignedOut()
                         } catch (e: Exception) {
+                            syncManager?.queue("Tag", "delete", JsonPrimitive(tag.id).toString())
                             problem = e.message ?: "That did not work."
                         }
                     }

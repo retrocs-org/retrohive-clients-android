@@ -25,12 +25,17 @@ import kotlinx.coroutines.withContext
 import org.retrocs.retrohive.data.Item
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
 import org.retrocs.retrohive.data.ItemImage
 import org.retrocs.retrohive.data.ItemLink
 import org.retrocs.retrohive.data.ItemLinks
 import org.retrocs.retrohive.data.PricePoint
 import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * One entry, read only.
@@ -54,7 +59,8 @@ fun ItemDetailScreen(
     // editor - the id has not changed - so returning showed the entry as it was
     // before the edit, and the save looked to have been lost. A counter is the
     // smallest thing that makes "come back and ask again" a state change.
-    refreshKey: Int = 0,
+    refresh_key: Int = 0,
+    syncManager: SyncManager? = null,
 ) {
     var item by remember(itemId) { mutableStateOf<Item?>(null) }
     var problem by remember(itemId) { mutableStateOf<String?>(null) }
@@ -74,18 +80,18 @@ fun ItemDetailScreen(
     /** What this entry has been worth, per band. Empty until fetched. */
     var history by remember(itemId) { mutableStateOf<Map<String, List<PricePoint>>>(emptyMap()) }
 
-    LaunchedEffect(itemId, refreshKey) {
+    LaunchedEffect(itemId, refresh_key) {
         val client = session.client() ?: return@LaunchedEffect
         try {
-            item = withContext(Dispatchers.IO) { client.item(itemId) }
-            // After the entry rather than beside it: the page can draw without
-            // the fittings, and a failure to read them should not stop it.
-            links = runCatching {
-                withContext(Dispatchers.IO) { client.links(itemId) }
-            }.getOrNull()
-            images = runCatching {
-                withContext(Dispatchers.IO) { client.images(itemId) }
-            }.getOrDefault(emptyList())
+            val fetchJob = SupervisorJob()
+            val entry = async(fetchJob) { client.item(itemId) }
+            val fitting = async(fetchJob) { client.links(itemId) }
+            val pictures = async(fetchJob) { client.images(itemId) }
+            
+            item = entry.await()
+            links = runCatching { fitting.await() }.getOrNull()
+            images = runCatching { pictures.await() }.getOrDefault(emptyList())
+            
             // Only when this entry has a price at all - one that nobody has
             // valued would otherwise cost a request on every visit for an answer
             // that is always empty.
@@ -471,18 +477,28 @@ fun ItemDetailScreen(
                 // local inside a LaunchedEffect, so the name is not in scope at
                 // this point in the composable.
                 val client = session.client() ?: return@AddPriceDialog
-                withContext(Dispatchers.IO) {
-                    client.addObservation(itemId, value, currency, band, day)
+                try {
+                    withContext(Dispatchers.IO) {
+                        client.addObservation(itemId, value, currency, band, day)
+                    }
+                    // Re-read so the new point is on the chart straight away, which
+                    // is the whole reason for typing it in.
+                    history = runCatching {
+                        withContext(Dispatchers.IO) { client.priceHistory(itemId) }
+                    }.getOrDefault(history)
+                    item = runCatching {
+                        withContext(Dispatchers.IO) { client.item(itemId) }
+                    }.getOrDefault(item)
+                    addingPrice = false
+                } catch (e: Exception) {
+                    syncManager?.queue("PriceObservation", "create", buildJsonObject {
+                        put("itemId", JsonPrimitive(itemId))
+                        put("amount", JsonPrimitive(value))
+                        currency?.takeIf { it.isNotBlank() }?.let { put("currency", JsonPrimitive(it)) }
+                        band?.takeIf { it.isNotBlank() }?.let { put("band", JsonPrimitive(it)) }
+                        day?.takeIf { it.isNotBlank() }?.let { put("observedOn", JsonPrimitive(it)) }
+                    }.toString())
                 }
-                // Re-read so the new point is on the chart straight away, which
-                // is the whole reason for typing it in.
-                history = runCatching {
-                    withContext(Dispatchers.IO) { client.priceHistory(itemId) }
-                }.getOrDefault(history)
-                item = runCatching {
-                    withContext(Dispatchers.IO) { client.item(itemId) }
-                }.getOrDefault(item)
-                addingPrice = false
             },
         )
     }

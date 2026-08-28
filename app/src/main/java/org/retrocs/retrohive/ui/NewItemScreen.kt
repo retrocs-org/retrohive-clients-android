@@ -32,6 +32,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import org.retrocs.retrohive.data.*
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * Adding an entry from a phone.
@@ -52,29 +53,15 @@ import org.retrocs.retrohive.net.ApiClient
 fun NewItemScreen(
     session: Session,
     domain: Domain,
-    // Handed down rather than read off the session.
-    //
-    // The library in front is held by the activity here - the browser has taken
-    // it as a parameter since the picker moved into the bar - and this asked
-    // `libraryId`, which is the iOS shape and has never existed on this
-    // client. One place owns it, and everything that needs it is given it.
     libraryId: Int?,
-    /** What the list somebody came from was showing - owned, or wanted. */
     initialStatus: Status = Status.OWNED,
-    /**
-     * Handed the entry that was made, so the caller can open it.
-     *
-     * It took no argument and the caller only knew that *something* had been
-     * saved - which is enough to refetch a list and not enough to show what was
-     * added. `createItem()` answers with the whole entry; throwing it away and
-     * then asking again would be a second request for something already in hand.
-     */
     onCreated: (Item) -> Unit,
     onCancel: () -> Unit,
     onSignedOut: () -> Unit = {},
     scannedCode: String? = null,
     onScanRequested: () -> Unit = {},
     onScanHandled: () -> Unit = {},
+    syncManager: SyncManager? = null,
 ) {
     var title by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
@@ -158,10 +145,6 @@ fun NewItemScreen(
 
     fun save() {
         val branch = category ?: return
-        // From the picker rather than from the branch. They agree - the branches
-        // offered are the ones on this machine - but the picker is what somebody
-        // chose, and taking it from the branch would mean a mismatch could only
-        // be found by the server.
         val platformId = platform?.id ?: return
         val libraryId = libraryId ?: return
         val client = session.client() ?: return
@@ -172,8 +155,6 @@ fun NewItemScreen(
             put("category_id", JsonPrimitive(branch.id))
             put("condition", JsonPrimitive(condition.slug))
             put("status", JsonPrimitive(status.slug))
-            // Only what was filled in. An empty note and no note are the same
-            // thing to a person and would be two different values in a database.
             barcode.trim().takeIf { it.isNotEmpty() }?.let { put("barcode", JsonPrimitive(it)) }
             locationId?.let { put("location_id", JsonPrimitive(it)) }
             notes.trim().takeIf { it.isNotEmpty() }?.let { put("notes", JsonPrimitive(it)) }
@@ -194,7 +175,18 @@ fun NewItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
+                // API failed — queue for offline sync if SyncManager is available
+                val payload = body.toString()
+                if (syncManager != null) {
+                    val queuedId = syncManager.queue("Item", "create", payload)
+                    if (queuedId != null) {
+                        problem = "Entry queued for sync. Will upload when online."
+                    } else {
+                        problem = e.message ?: "That did not work."
+                    }
+                } else {
+                    problem = e.message ?: "That did not work."
+                }
             }
             saving = false
         }
@@ -513,20 +505,25 @@ fun NewItemScreen(
             branches = categoryBranches.filter { it.platformId == platform?.id },
             onDismiss = { makingCategory = false },
             onCreate = { name, parentId ->
-                // The session's client, fetched here: every other `client` in
-                // this file is a local inside a LaunchedEffect or inside save(),
-                // so the name is not in scope at this point in the composable.
-                // It reads as though it is, which is the sort of thing a symbol
-                // check cannot see and a compiler catches instantly.
-                val client = session.client() ?: return@NewCategoryDialog
-                val made = withContext(Dispatchers.IO) { client.createCategory(name, parentId) }
-                // Straight into the picker, selected. Somebody who has just said
-                // what the category is called should not then have to find it in
-                // a list. The new one is a leaf under an existing heading, so the
-                // headings themselves are unchanged.
-                categories = categories + made
-                category = made
-                makingCategory = false
+                scope.launch {
+                    val client = session.client() ?: return@launch
+                    try {
+                        val made = withContext(Dispatchers.IO) { client.createCategory(name, parentId) }
+                        // Straight into the picker, selected. Somebody who has just said
+                        // what the category is called should not then have to find it in
+                        // a list. The new one is a leaf under an existing heading, so the
+                        // headings themselves are unchanged.
+                        categories = categories + made
+                        category = made
+                        makingCategory = false
+                    } catch (e: Exception) {
+                        syncManager?.queue("Category", "create", buildJsonObject {
+                            put("name", JsonPrimitive(name))
+                            put("parentId", JsonPrimitive(parentId ?: 0))
+                        }.toString())
+                        problem = e.message ?: "That did not create."
+                    }
+                }
             },
         )
     }

@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.retrocs.retrohive.data.*
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * The four things somebody changes standing in front of a shelf.
@@ -50,6 +51,7 @@ fun EditItemScreen(
     /** Told when the entry is gone, so the screens behind stop showing it. */
     onRemoved: () -> Unit = {},
     onSignedOut: () -> Unit = {},
+    syncManager: SyncManager? = null,
 ) {
     var item by remember(itemId) { mutableStateOf<Item?>(null) }
     var condition by remember(itemId) { mutableStateOf(Condition.UNKNOWN) }
@@ -174,6 +176,7 @@ fun EditItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
+                syncManager?.queue("Item", "delete", itemId.toString())
                 problem = e.message ?: "That did not work."
             }
             deleting = false
@@ -253,6 +256,7 @@ fun EditItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
+                syncManager?.queue("Item", "update", body.toString())
                 // The server's own words. It knows whether this was a read-only
                 // token, a library this account may not write to, or a value it
                 // would not take - three different things to do next.

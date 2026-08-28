@@ -118,8 +118,7 @@ fun AppearanceScreen(session: Session, onDone: () -> Unit, onChosen: () -> Unit)
 
             Spacer(Modifier.height(20.dp))
             Text(
-                "Both are kept on this device. Another phone signed in to the same " +
-                    "account can look different.",
+                "Theme synced to all devices. Icon is local to this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

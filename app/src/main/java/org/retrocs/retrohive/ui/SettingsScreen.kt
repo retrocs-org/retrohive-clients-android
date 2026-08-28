@@ -21,6 +21,7 @@ import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.data.Setting
 import org.retrocs.retrohive.data.SettingsSection
 import org.retrocs.retrohive.net.ApiClient
+import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * Instance settings, as the engine describes them.
@@ -36,6 +37,7 @@ fun SettingsScreen(
     session: Session,
     onDone: () -> Unit,
     onSignedOut: () -> Unit = {},
+    syncManager: SyncManager? = null,
 ) {
     var sections by remember { mutableStateOf<List<SettingsSection>>(emptyList()) }
     /** What is on screen now, by setting name. */
@@ -119,17 +121,17 @@ fun SettingsScreen(
         saving = true
         problem = null
         scope.launch {
-            try {
-                val payload = buildJsonObject {
-                    fields.forEach { (name, f) ->
-                        val now = edited[name] ?: ""
-                        when (f.kind) {
-                            "bool" -> put(name, JsonPrimitive(now == "1"))
-                            "int" -> put(name, JsonPrimitive(now.toIntOrNull() ?: 0))
-                            else -> put(name, JsonPrimitive(now))
-                        }
+            val payload = buildJsonObject {
+                fields.forEach { (name, f) ->
+                    val now = edited[name] ?: ""
+                    when (f.kind) {
+                        "bool" -> put(name, JsonPrimitive(now == "1"))
+                        "int" -> put(name, JsonPrimitive(now.toIntOrNull() ?: 0))
+                        else -> put(name, JsonPrimitive(now))
                     }
                 }
+            }
+            try {
                 withContext(Dispatchers.IO) { client.updateSettings(payload) }
                 // Re-read rather than assumed. A setting can be stored
                 // differently from how it was sent - trimmed, normalised - and a
@@ -143,6 +145,7 @@ fun SettingsScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
+                syncManager?.queue("Settings", "update", payload.toString())
                 problem = e.message ?: "That did not work."
             }
             saving = false

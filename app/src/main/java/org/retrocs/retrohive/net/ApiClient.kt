@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialInfo
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
@@ -285,6 +286,10 @@ class ApiClient(
     /** What the instance is doing - memory, disk, database, requests. */
     suspend fun instanceStatus(): InstanceStatus =
         json.decodeFromString(InstanceStatusEnvelope.serializer(), get("admin/system-status")).data
+
+    /** Analytics dashboard: inventory growth, value trends, and status breakdown over time. */
+    suspend fun analytics(): AnalyticsData =
+        json.decodeFromString(AnalyticsEnvelope.serializer(), get("analytics")).data
 
     /**
      * Every library on the instance, for an administrator.
@@ -799,6 +804,19 @@ class ApiClient(
     suspend fun profile(): Profile =
         json.decodeFromString(Envelope.serializer(Profile.serializer()), get("profile")).data
 
+    /** Read the user's key-value preferences. */
+    suspend fun prefs(): Map<String, String> {
+        val json = json.decodeFromString<JsonObject>(get("profile/prefs"))
+        return json.mapValues { it.value.toString().trim('"') }
+    }
+
+    /** Save one or more preferences. Merges rather than replaces. */
+    suspend fun updatePrefs(prefs: Map<String, String>) {
+        postJson("profile/prefs", buildJsonObject {
+            prefs.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+        }, "PATCH")
+    }
+
     /**
      * Ask the instance's metadata sources about an entry.
      *
@@ -1183,6 +1201,105 @@ class ApiClient(
             .header("Accept", "application/json")
         token?.let { builder.header("Authorization", "Bearer $it") }
         return json.decodeFromString(Envelope.serializer(Item.serializer()), send(builder.build())).data
+    }
+
+    /**
+     * Get all items with ETag support for delta sync.
+     *
+     * Returns a pair of (items, responseHeaders) where the headers contain
+     * ETag and Last-Modified for cache validation.
+     */
+    suspend fun getAllItemsWithHeaders(): Pair<List<Item>, Map<String, String>> {
+        val url = ("$root/items").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder()
+            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", "1").build())
+            .header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        
+        val response = http.newCall(builder.build()).execute()
+        val headers = response.headers.toMap()
+        val text = response.body?.string() ?: throw Failure("Empty response")
+        response.close()
+        
+        val items = json.decodeFromString(ItemList.serializer(), text).data
+        return items to headers
+    }
+    
+    /**
+     * Get a single item with ETag support.
+     *
+     * Returns a pair of (item, etag) where etag is null if not provided.
+     */
+    suspend fun getItemWithEtag(id: Int): Pair<Item, String?> {
+        val url = ("$root/items/$id").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        
+        val response = http.newCall(builder.build()).execute()
+        val etag = response.header("ETag")
+        val text = response.body?.string() ?: throw Failure("Empty response")
+        response.close()
+        
+        val item = json.decodeFromString(Envelope.serializer(Item.serializer()), text).data
+        return item to etag
+    }
+    
+    /**
+     * Conditional GET for items - returns null if not modified (304).
+     *
+     * Sends If-None-Match and If-Modified-Since headers based on cached values.
+     * Extracts response ETag and Last-Modified headers for sync metadata tracking.
+     */
+    data class ItemsResponse(val items: List<Item>, val etag: String?, val lastModified: String?)
+    
+    suspend fun getItemsConditional(
+        etag: String?,
+        lastModified: String?
+    ): ItemsResponse? {
+        val url = ("$root/items").toHttpUrlOrNull()
+            ?: throw Failure("That does not look like a web address.")
+        val builder = Request.Builder()
+            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", "1").build())
+            .header("Accept", "application/json")
+        
+        if (token != null) builder.header("Authorization", "Bearer $token")
+        if (etag != null) builder.header("If-None-Match", etag)
+        if (lastModified != null) builder.header("If-Modified-Since", lastModified)
+        
+        val response = http.newCall(builder.build()).execute()
+        
+        // 304 Not Modified
+        if (response.code == 304) {
+            response.close()
+            return null
+        }
+        
+        val responseEtag = response.header("ETag")
+        val responseLastModified = response.header("Last-Modified")
+        
+        val text = response.body?.string() ?: throw Failure("Empty response")
+        response.close()
+        
+        if (!response.isSuccessful) {
+            val detail = runCatching {
+                json.decodeFromString(ApiErrorBody.serializer(), text).error
+            }.getOrNull()
+            val message = detail?.message
+            if (response.code == 401 && detail?.code == "token_invalid") {
+                throw SignedOut(message ?: "That session has ended.")
+            }
+            throw Failure(
+                message
+                    ?: if (response.code == 401) "Signed out. Sign in again."
+                    else "The server answered ${response.code}.",
+                response.code
+            )
+        }
+        
+        val items = json.decodeFromString(ItemList.serializer(), text).data
+        return ItemsResponse(items, responseEtag, responseLastModified)
     }
 
     suspend fun item(id: Int): Item =

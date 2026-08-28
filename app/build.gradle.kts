@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.gms.google-services")
+    // id("com.google.firebase.firebase-crashlytics")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -87,13 +89,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:$compose")
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
-    // No database.
-    //
-    // Room and its KSP processor were here for the local copy the sync engine
-    // kept. Nothing stores anything now, so the runtime was dead weight and the
-    // processor was an annotation pass over a module with no annotations to
-    // find - the same removal GRDB got on iOS, missed here until the test
-    // compile started failing to see the module's own classes.
+    // Local persistence for offline-first sync.
+    val room = "2.6.1"
+    implementation("androidx.room:room-runtime:$room")
+    implementation("androidx.room:room-ktx:$room")
+    ksp("androidx.room:room-compiler:$room")
+
+    // Background sync workers for offline-first sync.
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
 
     // Tokens. The Keychain equivalent: keys in the hardware store, not a
     // preferences file anybody with the backup can read.
@@ -137,6 +140,7 @@ dependencies {
     // Firebase Cloud Messaging for push notifications.
     implementation(platform("com.google.firebase:firebase-bom:32.7.0"))
     implementation("com.google.firebase:firebase-messaging-ktx")
+    // implementation("com.google.firebase:firebase-crashlytics-ktx")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

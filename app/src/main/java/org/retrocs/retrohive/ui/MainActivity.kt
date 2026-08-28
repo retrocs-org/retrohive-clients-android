@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import androidx.navigation.navArgument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.retrocs.retrohive.BuildConfig
+import org.retrocs.retrohive.RetroHiveApp
 import org.retrocs.retrohive.data.Domain
 import org.retrocs.retrohive.data.Library
 import org.retrocs.retrohive.data.Platform
@@ -45,6 +47,11 @@ class MainActivity : ComponentActivity() {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
         val session = Session(applicationContext)
         setContent {
+            LaunchedEffect(session.isSignedIn) {
+                if (session.isSignedIn) {
+                    session.syncTheme()
+                }
+            }
             // The chosen flavour, held here so choosing one redraws the whole
             // app rather than only the screen that changed it.
             var flavour by remember { mutableStateOf(Flavour.from(session.flavourSlug)) }
@@ -354,6 +361,11 @@ private fun Browser(
                                     leadingIcon = { Icon(Icons.Filled.Palette, null) },
                                     onClick = { menuOpen = false; nav.navigate("appearance") },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Analytics") },
+                                    leadingIcon = { Icon(Icons.Filled.Analytics, null) },
+                                    onClick = { menuOpen = false; nav.navigate("analytics") },
+                                )
 
                                 // Only for an administrator. The engine refuses
                                 // anybody else with a 403, so this is not the
@@ -605,8 +617,11 @@ private fun Browser(
                  BrowseScreen(
                      session, domain, libraryId,
                      onOpen = { id -> nav.navigate("item/$id") },
-                     onSignedOut = onSignedOut,
+                    onSignedOut = onSignedOut,
                      refreshKey = savedTick,
+
+
+
                      wishlist = wishlist,
                      onWishlistChange = { wishlist = it },
                      sold = sold,
@@ -641,7 +656,8 @@ private fun Browser(
                     onValuation = { nav.navigate("item/$id/lookup/prices") },
                     onFitted = { nav.navigate("item/$id/fitted") },
                     onSignedOut = onSignedOut,
-                    refreshKey = savedTick,
+                    refresh_key = savedTick,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable(
@@ -665,6 +681,7 @@ private fun Browser(
                         nav.popBackStack("browse", inclusive = false)
                     },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("new/{domain}") { entry ->
@@ -706,6 +723,7 @@ private fun Browser(
                     },
                     onCancel = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             // One scanner, told who wants the answer.
@@ -750,6 +768,7 @@ private fun Browser(
                     onApplied = { savedTick++; nav.popBackStack() },
                     onCancel = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable(
@@ -763,6 +782,7 @@ private fun Browser(
                     // list behind - the same counter the editor uses.
                     onDone = { savedTick++; nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("scan/{who}") { entry ->
@@ -801,6 +821,7 @@ private fun Browser(
                         onDone = { nav.popBackStack() },
                         onSaved = { libraryTick++ },
                         onSignedOut = onSignedOut,
+                        syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                     )
                 }
             }
@@ -829,6 +850,7 @@ private fun Browser(
                     session,
                     onDone = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("settings") {
@@ -836,6 +858,7 @@ private fun Browser(
                     session,
                     onDone = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("profile") {
@@ -848,11 +871,19 @@ private fun Browser(
                     onChosen = onFlavourChanged,
                 )
             }
+            composable("analytics") {
+                AnalyticsScreen(
+                    session,
+                    onBack = { nav.popBackStack() },
+                    onSignedOut = onSignedOut,
+                )
+            }
             composable("tags") {
                 TagsScreen(
                     session,
                     onDone = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
+                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
         }
