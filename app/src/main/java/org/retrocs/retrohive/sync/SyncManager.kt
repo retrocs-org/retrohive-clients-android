@@ -15,7 +15,6 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonObject
-import org.retrocs.retrohive.data.TokenStore
 import org.retrocs.retrohive.database.ItemEntity
 import org.retrocs.retrohive.database.ItemDao
 import org.retrocs.retrohive.database.PendingWrite
@@ -33,7 +32,7 @@ import kotlin.math.pow
  */
 class SyncManager(
     private val context: Context,
-    private val apiClient: ApiClient,
+    private val initialApiClient: ApiClient?,
     private val itemDao: ItemDao,
     private val pendingWriteDao: PendingWriteDao,
     private val syncMetadataDao: SyncMetadataDao
@@ -46,7 +45,13 @@ class SyncManager(
     }
     
     private val workManager = WorkManager.getInstance(context)
-    private val tokenStore = TokenStore(context)
+    /** Resolve the currently selected server at execution time. The app-level
+     * SyncManager outlives server switches, so retaining the client from launch
+     * would send later writes to the wrong RetroHive instance. */
+    private fun activeSession() = org.retrocs.retrohive.data.Session(context)
+    private fun activeClient(): ApiClient = activeSession().client() ?: initialApiClient
+        ?: throw IllegalStateException("No signed-in instance configured")
+    private fun activeInstanceId(): String = activeSession().currentServerId ?: "legacy"
     
     /**
      * Trigger a full sync: drain pending writes, then pull server deltas.
@@ -92,15 +97,12 @@ class SyncManager(
         payload: String
     ): Long? {
         return withContext(Dispatchers.IO) {
-            // Try API call first if we have an active client
-            try {
-                executeWrite(entityType, operation, payload)
-                return@withContext null // Success, no need to queue
-            } catch (_: Exception) {
-                // Fall through to queue
-            }
-            // Queue the write
+            // Every caller reaches this only after its foreground API request
+            // failed. Queue durably instead of immediately retrying the same
+            // mutation: a retry that succeeds here cannot return the created/
+            // updated object to the screen and can lead to duplicate submissions.
             val write = PendingWrite(
+                instanceId = activeInstanceId(),
                 entityType = entityType,
                 operation = operation,
                 payload = payload
@@ -110,30 +112,13 @@ class SyncManager(
     }
     
     /**
-     * Get the instance root URL for the current user.
-     */
-    private fun getInstanceRoot(): String? {
-        return TokenStore.instanceRoot(context)
-    }
-    
-    /**
-     * Get the auth token for the current instance.
-     */
-    private fun getAuthToken(): String? {
-        val instanceRoot = getInstanceRoot()
-            ?: return null
-        // Extract instance ID from root URL for token lookup
-        val instanceId = instanceRoot.replace("https://", "").replace("http://", "")
-        return tokenStore.token(instanceId)
-    }
-    
-    /**
      * Process pending writes from the queue.
      *
       * Supports Item, Tag, Price, and PriceObservation entity types — matches iOS `executeWrite`.
      */
     suspend fun drainPendingWritesSync() {
-        val pending = pendingWriteDao.getPendingWritesSync()
+        val instanceId = activeInstanceId()
+        val pending = pendingWriteDao.getPendingWritesSync(instanceId)
         
         for (write in pending) {
             var success = false
@@ -156,11 +141,13 @@ class SyncManager(
        * Pull deltas from the server and resolve conflicts.
        */
     suspend fun pullDeltasSync() {
-        val syncMeta = syncMetadataDao.getMetadata("items_collection")
+        val instanceId = activeInstanceId()
+        val metadataKey = "items_collection:$instanceId"
+        val syncMeta = syncMetadataDao.getMetadata(metadataKey)
         val cachedEtag = syncMeta?.etag
         val cachedLastModified = syncMeta?.lastModified
         
-        val response = apiClient?.getItemsConditional(cachedEtag, cachedLastModified)
+        val response = activeClient().getItemsConditional(cachedEtag, cachedLastModified)
         
         // 304 Not Modified
         if (response == null) {
@@ -174,7 +161,7 @@ class SyncManager(
         // Update sync metadata with response headers
         if (newEtag != null || newLastModified != null) {
             syncMetadataDao.upsert(SyncMetadata(
-                key = "items_collection",
+                key = metadataKey,
                 etag = newEtag,
                 lastModified = newLastModified,
                 lastSyncedAt = System.currentTimeMillis()
@@ -184,6 +171,7 @@ class SyncManager(
         // Convert server Items to ItemEntities for database operations
         val serverEntities = items.map { item ->
             ItemEntity(
+                instanceId = instanceId,
                 serverId = item.id,
                 title = item.title,
                 subtitle = item.subtitle,
@@ -191,7 +179,8 @@ class SyncManager(
                 kind = item.kind,
                 domain = item.domain,
                 condition = item.condition,
-                status = "synced",
+                status = item.status,
+                syncState = "synced",
                 notes = item.notes,
                 tags = item.tags.joinToString(","),
                 barcode = item.barcode,
@@ -222,22 +211,25 @@ class SyncManager(
         }
         
         val serverIds = serverEntities.map { it.serverId }.toSet()
-        val localItems = itemDao.getAllItems().first()
+        val localItems = itemDao.getAllItems(instanceId).first()
         val localIds = localItems.map { it.serverId }.toSet()
         
         for (localItem in localItems) {
             if (!serverIds.contains(localItem.serverId)) {
+                // Absence means deletion only when we know the server response
+                // represented the complete collection.
+                if (!response.complete) continue
                 // Item deleted on server
-                if (localItem.status == "pending_sync") {
+                if (localItem.syncState == "pending_sync") {
                     // Keep local if has unsynced changes
                 } else {
-                    itemDao.removeItem(localItem.serverId)
+                    itemDao.removeItem(instanceId, localItem.serverId)
                 }
             } else {
                 // Item exists on both sides
                 val serverItem = serverEntities.find { it.serverId == localItem.serverId }
                 if (serverItem != null) {
-                    val localChanged = localItem.status == "pending_sync"
+                    val localChanged = localItem.syncState == "pending_sync"
                     val serverChanged = localItem.lastModified != serverItem.lastModified
                     
                     if (localChanged && serverChanged) {
@@ -245,7 +237,7 @@ class SyncManager(
                         if (localItem.lastModified != null && serverItem.lastModified != null) {
                             if (localItem.lastModified > serverItem.lastModified) {
                                 // Local is newer - keep local
-                                itemDao.cacheItem(localItem.copy(status = "synced"))
+                                itemDao.cacheItem(localItem.copy(syncState = "synced"))
                             } else {
                                 // Server is newer - apply server
                                 itemDao.cacheItem(serverItem)
@@ -259,7 +251,7 @@ class SyncManager(
                         itemDao.cacheItem(serverItem)
                     } else if (localChanged) {
                         // Only local changed
-                        itemDao.cacheItem(localItem.copy(status = "pending_sync"))
+                        itemDao.cacheItem(localItem.copy(syncState = "pending_sync"))
                     }
                 }
             }
@@ -320,14 +312,14 @@ class SyncManager(
     private suspend fun executeItemWrite(json: JsonObject, operation: String): Boolean {
         return when (operation) {
             "create" -> {
-                apiClient.createItem(json)
+                activeClient().createItem(json)
                 true
             }
             "update" -> {
                 val id = (json["id"] ?: json["itemId"]) as? JsonPrimitive
                 if (id != null) {
-                    val changes = jsonObjectsFromMap(json.mapValues { (_, v) -> v.toString() })
-                    apiClient.updateItem(id.intOrNull ?: return false, changes)
+                    val changes = JsonObject(json.filterKeys { it != "id" && it != "itemId" })
+                    activeClient().updateItem(id.intOrNull ?: return false, changes)
                     true
                 } else {
                     false
@@ -337,8 +329,8 @@ class SyncManager(
                 val id = (json["id"] ?: json["itemId"]) as? JsonPrimitive
                 if (id != null) {
                     val itemId = id.intOrNull ?: return false
-                    apiClient.updateItem(itemId, jsonObjectsFromMap(mapOf("status" to "deleted")))
-                    itemDao.removeItem(itemId)
+                    activeClient().deleteItem(itemId)
+                    itemDao.removeItem(activeInstanceId(), itemId)
                     true
                 } else {
                     false
@@ -354,7 +346,7 @@ class SyncManager(
             "create" -> {
                 val name = (json["name"] as? JsonPrimitive)?.contentOrNull
                 if (name != null) {
-                    apiClient.createTag(name)
+                    activeClient().createTag(name)
                     true
                 } else {
                     false
@@ -364,7 +356,7 @@ class SyncManager(
                 val id = (json["id"] as? JsonPrimitive)?.intOrNull
                 val name = (json["name"] as? JsonPrimitive)?.contentOrNull
                 if (id != null && name != null) {
-                    apiClient.updateTag(id, name)
+                    activeClient().updateTag(id, name)
                     true
                 } else {
                     false
@@ -373,7 +365,7 @@ class SyncManager(
             "delete" -> {
                 val id = (json["id"] as? JsonPrimitive)?.intOrNull
                 if (id != null) {
-                    apiClient.deleteTag(id)
+                    activeClient().deleteTag(id)
                     true
                 } else {
                     false
@@ -393,7 +385,7 @@ class SyncManager(
                     val currency = (json["currency"] as? JsonPrimitive)?.contentOrNull
                     val band = (json["band"] as? JsonPrimitive)?.contentOrNull
                     val observedOn = (json["observed_on"] ?: json["observedOn"]) as? JsonPrimitive
-                    apiClient.addObservation(
+                    activeClient().addObservation(
                         itemId = itemId.intOrNull ?: return false,
                         amount = amount,
                         currency = currency,
@@ -419,7 +411,7 @@ class SyncManager(
                 val data = (json["data"] as? JsonPrimitive)?.contentOrNull
                 if (itemId != null && kind != null && data != null) {
                     val bytes = Base64.decode(data, Base64.NO_WRAP)
-                    apiClient.uploadImage(
+                    activeClient().uploadImage(
                         itemId = itemId.intOrNull ?: return false,
                         bytes = bytes,
                         filename = "photo-${System.currentTimeMillis()}.jpg",
@@ -434,8 +426,8 @@ class SyncManager(
             "update" -> {
                 val id = (json["id"] as? JsonPrimitive)?.intOrNull
                 if (id != null) {
-                    val changes = json.mapValues { (_, v) -> v.toString() }
-                    apiClient.updateImage(id, ApiClient.json.parseToJsonElement(changes["changes"] ?: "{}").jsonObject)
+                    val changes = JsonObject(json.filterKeys { it != "id" })
+                    activeClient().updateImage(id, changes)
                     true
                 } else {
                     false
@@ -444,7 +436,7 @@ class SyncManager(
             "delete" -> {
                 val id = (json["id"] as? JsonPrimitive)?.intOrNull
                 if (id != null) {
-                    apiClient.deleteImage(id)
+                    activeClient().deleteImage(id)
                     true
                 } else {
                     false
@@ -485,7 +477,7 @@ class SyncManager(
                     },
                     id = candidateId
                 )
-                apiClient.metadataApply(itemId, candidate, fields, art, prices = prices, kinds = kinds)
+                activeClient().metadataApply(itemId, candidate, fields, art, prices = prices, kinds = kinds)
                 true
             } else {
                 false
@@ -502,7 +494,7 @@ class SyncManager(
                 "update" -> {
                     val id = (json["id"] as? JsonPrimitive)?.intOrNull ?: (json["libraryId"] as? JsonPrimitive)?.intOrNull
                     if (id != null) {
-                        apiClient.updateLibrary(id, json)
+                        activeClient().updateLibrary(id, json)
                         true
                     } else {
                         false
@@ -513,7 +505,7 @@ class SyncManager(
                     val userId = (json["userId"] as? JsonPrimitive)?.intOrNull
                     val level = (json["level"] as? JsonPrimitive)?.contentOrNull
                     if (libraryId != null && userId != null && level != null) {
-                        apiClient.inviteToLibrary(libraryId, userId, level)
+                        activeClient().inviteToLibrary(libraryId, userId, level)
                         true
                     } else {
                         false
@@ -529,7 +521,7 @@ class SyncManager(
     /** Execute a Settings update operation. */
     private suspend fun executeSettingsWrite(json: JsonObject, operation: String): Boolean {
         return try {
-            apiClient.updateSettings(json)
+            activeClient().updateSettings(json)
             true
         } catch (_: Exception) {
             false
@@ -539,7 +531,7 @@ class SyncManager(
     /** Execute a Notification preferences update operation. */
     private suspend fun executeNotificationWrite(json: JsonObject, operation: String): Boolean {
         return try {
-            apiClient.updateNotificationPrefs(json)
+            activeClient().updateNotificationPrefs(json)
             true
         } catch (_: Exception) {
             false
@@ -552,7 +544,7 @@ class SyncManager(
             val name = (json["name"] as? JsonPrimitive)?.contentOrNull
             val parentId = (json["parentId"] as? JsonPrimitive)?.intOrNull
             if (name != null) {
-                val made = apiClient.createCategory(name, parentId ?: 0)
+                val made = activeClient().createCategory(name, parentId ?: 0)
                 true
             } else {
                 false
@@ -573,12 +565,9 @@ class SyncManager(
         override suspend fun doWork(): Result {
             return try {
                 val db = org.retrocs.retrohive.database.RetroHiveDatabase.getDatabase(applicationContext)
-                val instanceRoot = TokenStore.instanceRoot(applicationContext)
-                    ?: throw Exception("No instance URL configured")
-                val token = TokenStore(applicationContext).token(
-                    instanceRoot.replace("https://", "").replace("http://", "")
-                )
-                val apiClient = ApiClient(instanceRoot, token)
+                val session = org.retrocs.retrohive.data.Session(applicationContext)
+                val apiClient = session.client()
+                    ?: throw Exception("No signed-in instance configured")
                 
                 val syncManager = SyncManager(
                     applicationContext,
@@ -612,12 +601,9 @@ class SyncManager(
         override suspend fun doWork(): Result {
             return try {
                 val db = org.retrocs.retrohive.database.RetroHiveDatabase.getDatabase(applicationContext)
-                val instanceRoot = TokenStore.instanceRoot(applicationContext)
-                    ?: throw Exception("No instance URL configured")
-                val token = TokenStore(applicationContext).token(
-                    instanceRoot.replace("https://", "").replace("http://", "")
-                )
-                val apiClient = ApiClient(instanceRoot, token)
+                val session = org.retrocs.retrohive.data.Session(applicationContext)
+                val apiClient = session.client()
+                    ?: throw Exception("No signed-in instance configured")
                 
                 val syncManager = SyncManager(
                     applicationContext,

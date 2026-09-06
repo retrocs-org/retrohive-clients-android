@@ -5,11 +5,11 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PendingWriteDao {
-    @Query("SELECT * FROM pending_writes WHERE failed = 0 AND (nextRetryAt IS NULL OR nextRetryAt <= :now) ORDER BY createdAt ASC LIMIT 10")
-    fun getPendingWrites(now: Long = System.currentTimeMillis()): Flow<List<PendingWrite>>
+    @Query("SELECT * FROM pending_writes WHERE (instanceId = :instanceId OR instanceId = 'legacy') AND failed = 0 AND (nextRetryAt IS NULL OR nextRetryAt <= :now) ORDER BY createdAt ASC LIMIT 10")
+    fun getPendingWrites(instanceId: String, now: Long = System.currentTimeMillis()): Flow<List<PendingWrite>>
     
-    @Query("SELECT * FROM pending_writes WHERE failed = 0 AND (nextRetryAt IS NULL OR nextRetryAt <= :now) ORDER BY createdAt ASC LIMIT 10")
-    suspend fun getPendingWritesSync(now: Long = System.currentTimeMillis()): List<PendingWrite>
+    @Query("SELECT * FROM pending_writes WHERE (instanceId = :instanceId OR instanceId = 'legacy') AND failed = 0 AND (nextRetryAt IS NULL OR nextRetryAt <= :now) ORDER BY createdAt ASC LIMIT 10")
+    suspend fun getPendingWritesSync(instanceId: String, now: Long = System.currentTimeMillis()): List<PendingWrite>
     
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueueWrite(write: PendingWrite): Long

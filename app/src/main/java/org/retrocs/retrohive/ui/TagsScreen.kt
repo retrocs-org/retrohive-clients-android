@@ -217,7 +217,7 @@ fun TagsScreen(
                             session.signedOutByServer(e.message ?: "That session has ended.")
                             onSignedOut()
                         } catch (e: Exception) {
-                            syncManager?.queue("Tag", "delete", JsonPrimitive(tag.id).toString())
+                            syncManager?.queue("Tag", "delete", buildJsonObject { put("id", JsonPrimitive(tag.id)) }.toString())
                             problem = e.message ?: "That did not work."
                         }
                     }

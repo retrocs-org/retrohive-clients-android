@@ -60,23 +60,16 @@ class RetroHiveMessagingService : FirebaseMessagingService() {
     /**
      * Send the token to the RetroHive backend.
      *
-     * The token is registered on the instance that owns it, so we read the
-     * instance root from [TokenStore]. If the user is not signed in or the
-     * root is empty, we skip silently: the next sign-in will register.
+     * The token is registered on the currently selected signed-in instance.
+     * If there is no active session we skip silently: the next sign-in can
+     * register the saved FCM token.
      */
     private suspend fun registerToken(token: String) {
-        val root = TokenStore.instanceRoot(this)
-            ?: run { Log.d(TAG, "No instance root - skipping token registration"); return }
-        // Session uses SharedPreferences for the address and the encrypted store
-        // for tokens, both of which work with application context.
         val session = Session(applicationContext)
-        val currentServer = session.currentServerId
-            ?: run { Log.d(TAG, "No current server - skipping token registration"); return }
-        val apiToken = TokenStore(applicationContext).token(currentServer)
-            ?: run { Log.d(TAG, "No API token - skipping token registration"); return }
+        val client = session.client()
+            ?: run { Log.d(TAG, "No signed-in instance - skipping token registration"); return }
 
         try {
-            val client = ApiClient(root, apiToken)
             client.registerPushToken(ApiClient.PushTokenRequest(PLATFORM, token))
             Log.d(TAG, "Token registered successfully")
         } catch (e: Exception) {

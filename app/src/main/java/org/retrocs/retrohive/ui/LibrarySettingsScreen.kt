@@ -119,7 +119,10 @@ fun LibrarySettingsScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                syncManager?.queue("Library", "update", fields.toString())
+                syncManager?.queue("Library", "update", buildJsonObject {
+                    put("id", JsonPrimitive(library.id))
+                    fields.forEach { (key, value) -> put(key, value) }
+                }.toString())
                 problem = e.message ?: "That did not save."
             }
             saving = false

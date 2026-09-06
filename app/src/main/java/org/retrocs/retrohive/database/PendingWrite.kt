@@ -1,5 +1,6 @@
 package org.retrocs.retrohive.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -7,6 +8,8 @@ import androidx.room.PrimaryKey
 data class PendingWrite(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
+    @ColumnInfo(defaultValue = "'legacy'")
+    val instanceId: String,
     val entityType: String,
     val operation: String,
     val payload: String,

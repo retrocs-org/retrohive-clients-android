@@ -14,7 +14,6 @@ import androidx.security.crypto.MasterKey
  */
 class TokenStore(context: Context) {
     companion object {
-        private const val KEY_INSTANCE_ROOT = "instance_root"
         private const val KEY_PUSH_TOKEN = "push_token"
 
         private fun getEncryptedPrefs(context: Context): EncryptedSharedPreferences {
@@ -35,8 +34,6 @@ class TokenStore(context: Context) {
             return context.getSharedPreferences("retrohive", Context.MODE_PRIVATE)
         }
 
-        fun instanceRoot(context: Context): String? =
-            getPrefs(context).getString(KEY_INSTANCE_ROOT, null)
 
         fun pushToken(context: Context): String? =
             getEncryptedPrefs(context).getString(KEY_PUSH_TOKEN, null)
@@ -53,11 +50,6 @@ class TokenStore(context: Context) {
                 .apply()
         }
 
-        fun storeInstanceRoot(context: Context, root: String) {
-            getPrefs(context).edit()
-                .putString(KEY_INSTANCE_ROOT, root)
-                .apply()
-        }
     }
 
     private val prefs = run {

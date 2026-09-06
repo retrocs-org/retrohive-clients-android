@@ -5,24 +5,24 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ItemDao {
-    @Query("SELECT * FROM items ORDER BY title ASC")
-    fun getAllItems(): Flow<List<ItemEntity>>
-    
-    @Query("SELECT * FROM items WHERE serverId = :serverId LIMIT 1")
-    suspend fun getItemByServerId(serverId: Int): ItemEntity?
-    
-    @Query("SELECT EXISTS(SELECT 1 FROM items WHERE serverId = :serverId LIMIT 1)")
-    suspend fun isCached(serverId: Int): Boolean
-    
+    @Query("SELECT * FROM items WHERE instanceId = :instanceId ORDER BY title ASC")
+    fun getAllItems(instanceId: String): Flow<List<ItemEntity>>
+
+    @Query("SELECT * FROM items WHERE instanceId = :instanceId AND serverId = :serverId LIMIT 1")
+    suspend fun getItemByServerId(instanceId: String, serverId: Int): ItemEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM items WHERE instanceId = :instanceId AND serverId = :serverId LIMIT 1)")
+    suspend fun isCached(instanceId: String, serverId: Int): Boolean
+
     @Upsert
     suspend fun cacheItem(item: ItemEntity)
-    
+
     @Upsert
     suspend fun cacheItems(items: List<ItemEntity>)
-    
-    @Query("DELETE FROM items WHERE serverId = :serverId")
-    suspend fun removeItem(serverId: Int)
-    
-    @Query("SELECT * FROM items WHERE lastModified > :since")
-    fun getItemsModifiedSince(since: Long): Flow<List<ItemEntity>>
+
+    @Query("DELETE FROM items WHERE instanceId = :instanceId AND serverId = :serverId")
+    suspend fun removeItem(instanceId: String, serverId: Int)
+
+    @Query("SELECT * FROM items WHERE instanceId = :instanceId AND lastModified > :since")
+    fun getItemsModifiedSince(instanceId: String, since: Long): Flow<List<ItemEntity>>
 }

@@ -61,16 +61,13 @@ class RetroHiveApp : Application(), ImageLoaderFactory {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 RetroHiveDatabase.getDatabase(this@RetroHiveApp)
-                val instanceRoot = org.retrocs.retrohive.data.TokenStore.instanceRoot(applicationContext)
-                if (!instanceRoot.isNullOrEmpty()) {
-                    val db = RetroHiveDatabase.getDatabase(applicationContext)
-                    val instanceId = instanceRoot.replace("https://", "").replace("http://", "")
-                    val token = org.retrocs.retrohive.data.TokenStore(applicationContext).token(instanceId)
-                    val apiClient = org.retrocs.retrohive.net.ApiClient(instanceRoot, token)
-                    syncManager = SyncManager(applicationContext, apiClient, db.itemDao(), db.pendingWriteDao(), db.syncMetadataDao())
+                val session = org.retrocs.retrohive.data.Session(applicationContext)
+                val db = RetroHiveDatabase.getDatabase(applicationContext)
+                syncManager = SyncManager(applicationContext, session.client(), db.itemDao(), db.pendingWriteDao(), db.syncMetadataDao())
+                if (session.isSignedIn) {
                     syncManager?.sync()
                 } else {
-                    Log.w("RetroHiveApp", "No instance URL configured, skipping initial sync")
+                    Log.w("RetroHiveApp", "No signed-in instance configured, skipping initial sync")
                 }
             } catch (e: Exception) {
                 Log.e("RetroHiveApp", "Initial sync failed", e)

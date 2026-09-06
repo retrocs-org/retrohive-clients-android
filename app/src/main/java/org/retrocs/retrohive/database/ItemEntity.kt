@@ -1,11 +1,11 @@
 package org.retrocs.retrohive.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.PrimaryKey
 
-@Entity(tableName = "items")
+@Entity(tableName = "items", primaryKeys = ["instanceId", "serverId"])
 data class ItemEntity(
-    @PrimaryKey
+    val instanceId: String,
     val serverId: Int,
     val title: String,
     val subtitle: String? = null,
@@ -14,6 +14,8 @@ data class ItemEntity(
     val domain: String? = null,
     val condition: String? = null,
     val status: String? = null,
+    @ColumnInfo(defaultValue = "'synced'")
+    val syncState: String = "synced",
     val notes: String? = null,
     val tags: String? = null,
     val barcode: String? = null,

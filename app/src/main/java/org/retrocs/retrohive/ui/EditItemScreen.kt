@@ -176,7 +176,7 @@ fun EditItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                syncManager?.queue("Item", "delete", itemId.toString())
+                syncManager?.queue("Item", "delete", buildJsonObject { put("id", JsonPrimitive(itemId)) }.toString())
                 problem = e.message ?: "That did not work."
             }
             deleting = false
@@ -256,7 +256,10 @@ fun EditItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                syncManager?.queue("Item", "update", body.toString())
+                syncManager?.queue("Item", "update", buildJsonObject {
+                    put("id", JsonPrimitive(itemId))
+                    body.forEach { (key, value) -> put(key, value) }
+                }.toString())
                 // The server's own words. It knows whether this was a read-only
                 // token, a library this account may not write to, or a value it
                 // would not take - three different things to do next.

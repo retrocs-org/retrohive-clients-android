@@ -1210,22 +1210,40 @@ class ApiClient(
      * ETag and Last-Modified for cache validation.
      */
     suspend fun getAllItemsWithHeaders(): Pair<List<Item>, Map<String, String>> {
+        val first = getItemsPage(page = 1)
+        val all = first.first.data.toMutableList()
+        val pages = first.first.meta?.pages ?: 1
+        for (page in 2..pages) {
+            all += getItemsPage(page).first.data
+        }
+        return all to first.second
+    }
+
+    /** Fetch one complete list page and preserve its response headers. */
+    private suspend fun getItemsPage(page: Int): Pair<ItemList, Map<String, String>> {
         val url = ("$root/items").toHttpUrlOrNull()
             ?: throw Failure("That does not look like a web address.")
         val builder = Request.Builder()
-            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", "1").build())
+            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", page.toString()).build())
             .header("Accept", "application/json")
         token?.let { builder.header("Authorization", "Bearer $it") }
-        
+
         val response = http.newCall(builder.build()).execute()
         val headers = response.headers.toMap()
         val text = response.body?.string() ?: throw Failure("Empty response")
+        val code = response.code
+        val ok = response.isSuccessful
         response.close()
-        
-        val items = json.decodeFromString(ItemList.serializer(), text).data
-        return items to headers
+        if (!ok) {
+            val detail = runCatching { json.decodeFromString(ApiErrorBody.serializer(), text).error }.getOrNull()
+            if (code == 401 && detail?.code == "token_invalid") {
+                throw SignedOut(detail.message ?: "That session has ended.")
+            }
+            throw Failure(detail?.message ?: "The server answered $code.", code)
+        }
+        return json.decodeFromString(ItemList.serializer(), text) to headers
     }
-    
+
     /**
      * Get a single item with ETag support.
      *
@@ -1252,54 +1270,54 @@ class ApiClient(
      * Sends If-None-Match and If-Modified-Since headers based on cached values.
      * Extracts response ETag and Last-Modified headers for sync metadata tracking.
      */
-    data class ItemsResponse(val items: List<Item>, val etag: String?, val lastModified: String?)
+    data class ItemsResponse(val items: List<Item>, val etag: String?, val lastModified: String?, val complete: Boolean)
     
     suspend fun getItemsConditional(
         etag: String?,
         lastModified: String?
     ): ItemsResponse? {
-        val url = ("$root/items").toHttpUrlOrNull()
+        val base = ("$root/items").toHttpUrlOrNull()
             ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder()
-            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", "1").build())
-            .header("Accept", "application/json")
-        
+        val firstUrl = base.newBuilder()
+            .addQueryParameter("per_page", "1000")
+            .addQueryParameter("page", "1")
+            .build()
+        val builder = Request.Builder().url(firstUrl).header("Accept", "application/json")
         if (token != null) builder.header("Authorization", "Bearer $token")
         if (etag != null) builder.header("If-None-Match", etag)
         if (lastModified != null) builder.header("If-Modified-Since", lastModified)
-        
+
         val response = http.newCall(builder.build()).execute()
-        
-        // 304 Not Modified
         if (response.code == 304) {
             response.close()
             return null
         }
-        
+
         val responseEtag = response.header("ETag")
         val responseLastModified = response.header("Last-Modified")
-        
         val text = response.body?.string() ?: throw Failure("Empty response")
+        val code = response.code
+        val ok = response.isSuccessful
         response.close()
-        
-        if (!response.isSuccessful) {
-            val detail = runCatching {
-                json.decodeFromString(ApiErrorBody.serializer(), text).error
-            }.getOrNull()
+
+        if (!ok) {
+            val detail = runCatching { json.decodeFromString(ApiErrorBody.serializer(), text).error }.getOrNull()
             val message = detail?.message
-            if (response.code == 401 && detail?.code == "token_invalid") {
+            if (code == 401 && detail?.code == "token_invalid") {
                 throw SignedOut(message ?: "That session has ended.")
             }
-            throw Failure(
-                message
-                    ?: if (response.code == 401) "Signed out. Sign in again."
-                    else "The server answered ${response.code}.",
-                response.code
-            )
+            throw Failure(message ?: if (code == 401) "Signed out. Sign in again." else "The server answered $code.", code)
         }
-        
-        val items = json.decodeFromString(ItemList.serializer(), text).data
-        return ItemsResponse(items, responseEtag, responseLastModified)
+
+        val first = json.decodeFromString(ItemList.serializer(), text)
+        val all = first.data.toMutableList()
+        val declaredPages = first.meta?.pages
+        val pages = declaredPages ?: 1
+        for (page in 2..pages) {
+            all += getItemsPage(page).first.data
+        }
+        val complete = declaredPages != null || first.data.size < 1000
+        return ItemsResponse(all, responseEtag, responseLastModified, complete)
     }
 
     suspend fun item(id: Int): Item =
