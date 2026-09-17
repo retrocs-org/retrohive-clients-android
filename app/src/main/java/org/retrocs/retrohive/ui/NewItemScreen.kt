@@ -1,27 +1,14 @@
 package org.retrocs.retrohive.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.buildJsonArray
 import org.retrocs.retrohive.data.*
 import org.retrocs.retrohive.net.ApiClient
-import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * Adding an entry from a phone.
@@ -48,20 +33,34 @@ import org.retrocs.retrohive.sync.SyncManager
  * side; here one picker answers two of them and cannot give an inconsistent
  * pair.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewItemScreen(
     session: Session,
     domain: Domain,
+    // Handed down rather than read off the session.
+    //
+    // The library in front is held by the activity here - the browser has taken
+    // it as a parameter since the picker moved into the bar - and this asked
+    // `libraryId`, which is the iOS shape and has never existed on this
+    // client. One place owns it, and everything that needs it is given it.
     libraryId: Int?,
+    /** What the list somebody came from was showing - owned, or wanted. */
     initialStatus: Status = Status.OWNED,
+    /**
+     * Handed the entry that was made, so the caller can open it.
+     *
+     * It took no argument and the caller only knew that *something* had been
+     * saved - which is enough to refetch a list and not enough to show what was
+     * added. `createItem()` answers with the whole entry; throwing it away and
+     * then asking again would be a second request for something already in hand.
+     */
     onCreated: (Item) -> Unit,
     onCancel: () -> Unit,
     onSignedOut: () -> Unit = {},
     scannedCode: String? = null,
     onScanRequested: () -> Unit = {},
     onScanHandled: () -> Unit = {},
-    syncManager: SyncManager? = null,
 ) {
     var title by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
@@ -71,11 +70,6 @@ fun NewItemScreen(
     var status by remember { mutableStateOf(initialStatus) }
     var locationId by remember { mutableStateOf<Int?>(null) }
     var notes by remember { mutableStateOf("") }
-    var tags by remember { mutableStateOf("") }
-    var selectedTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
-    var tagSearch by remember { mutableStateOf("") }
-    var tagDropdownOpen by remember { mutableStateOf(false) }
-    var allTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
 
     var platforms by remember { mutableStateOf<List<Platform>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
@@ -110,9 +104,6 @@ fun NewItemScreen(
         places = runCatching {
             withContext(Dispatchers.IO) { client.locations(libraryId) }
         }.getOrDefault(emptyList())
-        allTags = runCatching {
-            withContext(Dispatchers.IO) { client.tags(libraryId) }
-        }.getOrDefault(emptyList())
         loading = false
     }
 
@@ -145,6 +136,10 @@ fun NewItemScreen(
 
     fun save() {
         val branch = category ?: return
+        // From the picker rather than from the branch. They agree - the branches
+        // offered are the ones on this machine - but the picker is what somebody
+        // chose, and taking it from the branch would mean a mismatch could only
+        // be found by the server.
         val platformId = platform?.id ?: return
         val libraryId = libraryId ?: return
         val client = session.client() ?: return
@@ -155,13 +150,11 @@ fun NewItemScreen(
             put("category_id", JsonPrimitive(branch.id))
             put("condition", JsonPrimitive(condition.slug))
             put("status", JsonPrimitive(status.slug))
+            // Only what was filled in. An empty note and no note are the same
+            // thing to a person and would be two different values in a database.
             barcode.trim().takeIf { it.isNotEmpty() }?.let { put("barcode", JsonPrimitive(it)) }
             locationId?.let { put("location_id", JsonPrimitive(it)) }
             notes.trim().takeIf { it.isNotEmpty() }?.let { put("notes", JsonPrimitive(it)) }
-            tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                .takeIf { it.isNotEmpty() }?.let {
-                    put("tags", buildJsonArray { it.forEach { add(JsonPrimitive(it)) } })
-                }
         }
         saving = true
         problem = null
@@ -175,18 +168,7 @@ fun NewItemScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                // API failed — queue for offline sync if SyncManager is available
-                val payload = body.toString()
-                if (syncManager != null) {
-                    val queuedId = syncManager.queue("Item", "create", payload)
-                    if (queuedId != null) {
-                        problem = "Entry queued for sync. Will upload when online."
-                    } else {
-                        problem = e.message ?: "That did not work."
-                    }
-                } else {
-                    problem = e.message ?: "That did not work."
-                }
+                problem = e.message ?: "That did not work."
             }
             saving = false
         }
@@ -389,108 +371,6 @@ fun NewItemScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Spacer(Modifier.height(16.dp))
-            Text("Tags", style = MaterialTheme.typography.labelLarge)
-            if (selectedTags.isNotEmpty()) {
-                FlowRow(Modifier.fillMaxWidth()) {
-                    selectedTags.forEach { tag ->
-                        AssistChip(
-                            onClick = {
-                                selectedTags = selectedTags - tag
-                                tags = selectedTags.joinToString(", ") { it.name }
-                            },
-                            label = { Text(tag.name) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Close, contentDescription = "Remove ${tag.name}",
-                                    modifier = Modifier.size(16.dp))
-                            },
-                        )
-                        Spacer(Modifier.width(4.dp))
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            ExposedDropdownMenuBox(tagDropdownOpen, { tagDropdownOpen = it }) {
-                OutlinedTextField(
-                    value = tagSearch,
-                    onValueChange = {
-                        tagSearch = it
-                        tagDropdownOpen = it.isNotEmpty() || tagDropdownOpen
-                    },
-                    placeholder = { Text("Search or add tags") },
-                    trailingIcon = {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Tags")
-                    },
-                    modifier = Modifier
-                        .menuAnchor()
-                        .fillMaxWidth()
-                        .offset { IntOffset(0, 0) },
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrect = false,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (tagSearch.trim().isNotEmpty()) {
-                            val filtered = allTags.filter {
-                                it.name.equals(tagSearch.trim(), ignoreCase = true)
-                            }
-                            if (filtered.isNotEmpty() && filtered[0] !in selectedTags) {
-                                selectedTags = selectedTags + filtered[0]
-                                tags = selectedTags.joinToString(", ") { it.name }
-                            } else if (tagSearch.trim().isNotEmpty() && tagSearch.trim() !in selectedTags.map { it.name }) {
-                                selectedTags = selectedTags + Tag(0, tagSearch.trim())
-                                tags = selectedTags.joinToString(", ") { it.name }
-                            }
-                            tagSearch = ""
-                        }
-                        tagDropdownOpen = false
-                    }),
-                )
-                if (tagSearch.isNotEmpty() || tagDropdownOpen) {
-                    val filtered = allTags.filter {
-                        tagSearch.isEmpty() || it.name.contains(tagSearch, ignoreCase = true)
-                    }.filter { it !in selectedTags }
-                    ExposedDropdownMenu(
-                        expanded = tagDropdownOpen,
-                        onDismissRequest = {
-                            tagDropdownOpen = false
-                            if (tagSearch.trim().isNotEmpty() && tagSearch.trim() !in selectedTags.map { it.name }) {
-                                selectedTags = selectedTags + Tag(0, tagSearch.trim())
-                                tags = selectedTags.joinToString(", ") { it.name }
-                                tagSearch = ""
-                            }
-                        },
-                    ) {
-                        if (filtered.isEmpty()) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (allTags.isNotEmpty()) "No matching tags"
-                                        else "No tags yet — type to create",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                },
-                                onClick = {},
-                            )
-                        } else {
-                            for (tag in filtered) {
-                                DropdownMenuItem(
-                                    text = { Text(tag.name) },
-                                    onClick = {
-                                        selectedTags = selectedTags + tag
-                                        tags = selectedTags.joinToString(", ") { it.name }
-                                        tagSearch = ""
-                                        tagDropdownOpen = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             problem?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = MaterialTheme.colorScheme.error,
@@ -505,25 +385,20 @@ fun NewItemScreen(
             branches = categoryBranches.filter { it.platformId == platform?.id },
             onDismiss = { makingCategory = false },
             onCreate = { name, parentId ->
-                scope.launch {
-                    val client = session.client() ?: return@launch
-                    try {
-                        val made = withContext(Dispatchers.IO) { client.createCategory(name, parentId) }
-                        // Straight into the picker, selected. Somebody who has just said
-                        // what the category is called should not then have to find it in
-                        // a list. The new one is a leaf under an existing heading, so the
-                        // headings themselves are unchanged.
-                        categories = categories + made
-                        category = made
-                        makingCategory = false
-                    } catch (e: Exception) {
-                        syncManager?.queue("Category", "create", buildJsonObject {
-                            put("name", JsonPrimitive(name))
-                            put("parentId", JsonPrimitive(parentId ?: 0))
-                        }.toString())
-                        problem = e.message ?: "That did not create."
-                    }
-                }
+                // The session's client, fetched here: every other `client` in
+                // this file is a local inside a LaunchedEffect or inside save(),
+                // so the name is not in scope at this point in the composable.
+                // It reads as though it is, which is the sort of thing a symbol
+                // check cannot see and a compiler catches instantly.
+                val client = session.client() ?: return@NewCategoryDialog
+                val made = withContext(Dispatchers.IO) { client.createCategory(name, parentId) }
+                // Straight into the picker, selected. Somebody who has just said
+                // what the category is called should not then have to find it in
+                // a list. The new one is a leaf under an existing heading, so the
+                // headings themselves are unchanged.
+                categories = categories + made
+                category = made
+                makingCategory = false
             },
         )
     }

@@ -1,7 +1,5 @@
 package org.retrocs.retrohive.ui
 
-import android.app.NotificationManager
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -24,7 +21,6 @@ import androidx.navigation.navArgument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.retrocs.retrohive.BuildConfig
-import org.retrocs.retrohive.RetroHiveApp
 import org.retrocs.retrohive.data.Domain
 import org.retrocs.retrohive.data.Library
 import org.retrocs.retrohive.data.Platform
@@ -43,15 +39,8 @@ import org.retrocs.retrohive.data.Status
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Clear the notification badge when the app is opened.
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
         val session = Session(applicationContext)
         setContent {
-            LaunchedEffect(session.isSignedIn) {
-                if (session.isSignedIn) {
-                    session.syncTheme()
-                }
-            }
             // The chosen flavour, held here so choosing one redraws the whole
             // app rather than only the screen that changed it.
             var flavour by remember { mutableStateOf(Flavour.from(session.flavourSlug)) }
@@ -189,9 +178,6 @@ private fun Browser(
     var platform by remember(domain) { mutableStateOf<String?>(null) }
     var platforms by remember(domain) { mutableStateOf<List<Platform>>(emptyList()) }
     var platformOpen by remember { mutableStateOf(false) }
-    var tagFilter by remember { mutableStateOf<String?>(null) }
-    var tagFilterOpen by remember { mutableStateOf(false) }
-    var allTags by remember(domain) { mutableStateOf<List<org.retrocs.retrohive.data.Tag>>(emptyList()) }
     // What the scanner last read, and who asked for it. Held here because the
     // scanner is a destination rather than a sheet - a screen navigates away to
     // it and the answer has to survive coming back.
@@ -218,12 +204,6 @@ private fun Browser(
         if (libraryId == null || libraries.none { it.id == libraryId }) {
             libraryId = libraries.firstOrNull()?.id
         }
-    }
-
-    LaunchedEffect(serverTick, libraryTick) {
-        allTags = runCatching {
-            withContext(Dispatchers.IO) { session.client()?.tags(libraryId) ?: emptyList() }
-        }.getOrDefault(emptyList())
     }
 
     Scaffold(
@@ -309,11 +289,6 @@ private fun Browser(
                                     leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                     onClick = { menuOpen = false; onAddServer() },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Tags") },
-                                    leadingIcon = { Icon(Icons.Filled.Label, contentDescription = null) },
-                                    onClick = { menuOpen = false; nav.navigate("tags") },
-                                )
                                 // Removing is only offered when there is another
                                 // to fall back to: forgetting the only instance
                                 // leaves the app signed in to nothing, with no
@@ -360,11 +335,6 @@ private fun Browser(
                                     text = { Text("Appearance") },
                                     leadingIcon = { Icon(Icons.Filled.Palette, null) },
                                     onClick = { menuOpen = false; nav.navigate("appearance") },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Analytics") },
-                                    leadingIcon = { Icon(Icons.Filled.Analytics, null) },
-                                    onClick = { menuOpen = false; nav.navigate("analytics") },
                                 )
 
                                 // Only for an administrator. The engine refuses
@@ -509,45 +479,6 @@ private fun Browser(
                         }
                     }
 
-                    // Tag filter.
-                    //
-                    // A second filter button so a person can narrow by machine
-                    // and by tag without juggling them in one menu.
-                    if (allTags.isNotEmpty()) {
-                        Box {
-                            IconButton(onClick = { tagFilterOpen = true }) {
-                                Icon(
-                                    Icons.Filled.FilterAlt,
-                                    contentDescription = "Filter by tag",
-                                    tint = if (tagFilter == null) LocalContentColor.current
-                                           else MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            DropdownMenu(tagFilterOpen, onDismissRequest = { tagFilterOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Every tag") },
-                                    leadingIcon = {
-                                        if (tagFilter == null) {
-                                            Icon(Icons.Filled.Check, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = { tagFilter = null; tagFilterOpen = false },
-                                )
-                                allTags.forEach { tag ->
-                                    DropdownMenuItem(
-                                        text = { Text(tag.name) },
-                                        leadingIcon = {
-                                            if (tagFilter == tag.slug) {
-                                                Icon(Icons.Filled.Check, contentDescription = null)
-                                            }
-                                        },
-                                        onClick = { tagFilter = tag.slug; tagFilterOpen = false },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Two buttons, not a menu.
                     //
                     // A filter worth one tap should cost one tap. There was a
@@ -614,34 +545,28 @@ private fun Browser(
     ) { padding ->
         NavHost(nav, startDestination = "browse", modifier = Modifier.padding(padding)) {
             composable("browse") {
-                 BrowseScreen(
-                     session, domain, libraryId,
-                     onOpen = { id -> nav.navigate("item/$id") },
+                BrowseScreen(
+                    session, domain, libraryId,
+                    onOpen = { id -> nav.navigate("item/$id") },
                     onSignedOut = onSignedOut,
-                     refreshKey = savedTick,
-
-
-
-                     wishlist = wishlist,
-                     onWishlistChange = { wishlist = it },
-                     sold = sold,
-                     onSoldChange = { sold = it },
-                     platform = platform,
-                     onPlatformsLoaded = { rows ->
-                         platforms = rows
-                         // A filter naming a platform this section no longer has
-                         // would show nothing with no way to see why.
-                         if (platform != null && rows.none { it.slug == platform }) platform = null
-                     },
-                     sort = sort,
-                     onSortChange = { sort = it },
-                     scannedCode = scannedForBrowse,
-                     onScanRequested = { nav.navigate("scan/browse") },
-                     onScanHandled = { scannedForBrowse = null },
-                     tagFilter = tagFilter,
-                     onTagFilterChange = { tagFilter = it },
-                     allTags = allTags,
-                 )
+                    refreshKey = savedTick,
+                    wishlist = wishlist,
+                    onWishlistChange = { wishlist = it },
+                    sold = sold,
+                    onSoldChange = { sold = it },
+                    platform = platform,
+                    onPlatformsLoaded = { rows ->
+                        platforms = rows
+                        // A filter naming a platform this section no longer has
+                        // would show nothing with no way to see why.
+                        if (platform != null && rows.none { it.slug == platform }) platform = null
+                    },
+                    sort = sort,
+                    onSortChange = { sort = it },
+                    scannedCode = scannedForBrowse,
+                    onScanRequested = { nav.navigate("scan/browse") },
+                    onScanHandled = { scannedForBrowse = null },
+                )
             }
             composable(
                 "item/{id}",
@@ -656,8 +581,7 @@ private fun Browser(
                     onValuation = { nav.navigate("item/$id/lookup/prices") },
                     onFitted = { nav.navigate("item/$id/fitted") },
                     onSignedOut = onSignedOut,
-                    refresh_key = savedTick,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
+                    refreshKey = savedTick,
                 )
             }
             composable(
@@ -681,7 +605,6 @@ private fun Browser(
                         nav.popBackStack("browse", inclusive = false)
                     },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("new/{domain}") { entry ->
@@ -723,7 +646,6 @@ private fun Browser(
                     },
                     onCancel = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             // One scanner, told who wants the answer.
@@ -768,7 +690,6 @@ private fun Browser(
                     onApplied = { savedTick++; nav.popBackStack() },
                     onCancel = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable(
@@ -782,7 +703,6 @@ private fun Browser(
                     // list behind - the same counter the editor uses.
                     onDone = { savedTick++; nav.popBackStack() },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("scan/{who}") { entry ->
@@ -821,7 +741,6 @@ private fun Browser(
                         onDone = { nav.popBackStack() },
                         onSaved = { libraryTick++ },
                         onSignedOut = onSignedOut,
-                        syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                     )
                 }
             }
@@ -850,7 +769,6 @@ private fun Browser(
                     session,
                     onDone = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("settings") {
@@ -858,7 +776,6 @@ private fun Browser(
                     session,
                     onDone = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
             composable("profile") {
@@ -869,21 +786,6 @@ private fun Browser(
                     session,
                     onDone = { nav.popBackStack() },
                     onChosen = onFlavourChanged,
-                )
-            }
-            composable("analytics") {
-                AnalyticsScreen(
-                    session,
-                    onBack = { nav.popBackStack() },
-                    onSignedOut = onSignedOut,
-                )
-            }
-            composable("tags") {
-                TagsScreen(
-                    session,
-                    onDone = { nav.popBackStack() },
-                    onSignedOut = onSignedOut,
-                    syncManager = ((LocalContext.current.applicationContext as? RetroHiveApp)?.syncManager),
                 )
             }
         }

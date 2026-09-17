@@ -2,10 +2,31 @@
 
 ## Android Studio
 
-**Needs Gradle 8.9 or later.** The Android Gradle Plugin is 8.7.3, which is the
-first version that compiles against SDK 35 - and 35 is what Google Play requires
-any upload to target. AGP 8.7 will not run on an older Gradle, and the error it
-gives names a minimum version rather than explaining why anything changed.
+**Gradle 8.9**, pinned in `gradle/wrapper/gradle-wrapper.properties`. The
+Android Gradle Plugin is 8.7.3, which is the first version that compiles against
+SDK 35 - and 35 is what Google Play requires any upload to target. Each step is
+forced by the one before it.
+
+**The wrapper itself is not fully committed yet.** `gradle-wrapper.properties` is
+here, which is what chooses the version, but `gradlew`, `gradlew.bat` and
+`gradle/wrapper/gradle-wrapper.jar` are not - so a fresh clone has no `./gradlew`
+to run. Studio generates them on open, which is why this went unnoticed; it also
+means the Gradle version was whatever each machine happened to produce, and that
+is exactly how a build failed with "Minimum supported Gradle version is 8.9.
+Current version is 8.7".
+
+`make wrapper` writes them, using the system Gradle - `brew install gradle` if
+there is not one. It re-pins to the version in the Makefile every run, so that
+number is the one that decides, and editing the properties file by hand is
+undone on the next build:
+
+```bash
+make wrapper
+git add gradlew gradlew.bat gradle/wrapper
+```
+
+`.gitignore` already says the wrapper jar is deliberately not ignored - that was
+the intention, and this is the part of it that was never carried out.
 
 1. **Open** this folder. Studio will fetch the Gradle wrapper and the dependencies on first
    sync — a few minutes once.

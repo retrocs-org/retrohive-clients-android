@@ -1,11 +1,6 @@
 package org.retrocs.retrohive.net
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.SerialInfo
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -15,7 +10,6 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -287,10 +281,6 @@ class ApiClient(
     suspend fun instanceStatus(): InstanceStatus =
         json.decodeFromString(InstanceStatusEnvelope.serializer(), get("admin/system-status")).data
 
-    /** Analytics dashboard: inventory growth, value trends, and status breakdown over time. */
-    suspend fun analytics(): AnalyticsData =
-        json.decodeFromString(AnalyticsEnvelope.serializer(), get("analytics")).data
-
     /**
      * Every library on the instance, for an administrator.
      *
@@ -342,16 +332,11 @@ class ApiClient(
          * match nothing.
          */
         platform: String? = null,
-        /**
-         * One tag, by slug. The engine's filter compares against tag slugs.
-         */
-        tag: String? = null,
     ): Pair<List<Item>, Int> {
         val query = buildMap {
             domain?.let { put("domain", it.slug) }
             status?.let { put("status", it.slug) }
             platform?.let { put("platform", it) }
-            tag?.let { put("tag", it) }
             // Sent even for title, which is the engine's default anyway: a
             // request that says what it wants is one somebody reading a log can
             // understand without knowing what the server assumes.
@@ -555,46 +540,6 @@ class ApiClient(
             get("tags", libraryId?.let { mapOf("library_id" to it.toString()) } ?: emptyMap())
         ).data
 
-    /**
-     * A tag lives on the instance, not a library.
-     *
-     * The engine creates it on the spot when it appears on an item, but a
-     * phone should also be able to build the dictionary for other people to
-     * reach for - the same thing the web client does.
-     */
-    suspend fun createTag(name: String): Tag =
-        json.decodeFromString(
-            Envelope.serializer(Tag.serializer()),
-            postJson("tags", buildJsonObject { put("name", JsonPrimitive(name.trim())) })
-        ).data
-
-    /**
-     * Rename an existing tag.
-     *
-     * The slug is regenerated from the new name, which is how the engine
-     * keeps them in sync - sending only the name is enough.
-     */
-    suspend fun updateTag(id: Int, name: String): Tag =
-        json.decodeFromString(
-            Envelope.serializer(Tag.serializer()),
-            postJson("tags/$id", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, "PATCH")
-        ).data
-
-    /**
-     * Remove a tag.
-     *
-     * The engine refuses while any item still carries it, so this is only
-     * useful for tags that have never been used or have been cleared off
-     * every item first.
-     */
-    suspend fun deleteTag(id: Int) {
-        val url = ("$root/tags/$id").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        send(builder.build())
-    }
-
     /** Every price recorded against an entry, newest first. */
     suspend fun observations(itemId: Int): List<PriceObservation> =
         json.decodeFromString(
@@ -688,15 +633,6 @@ class ApiClient(
         send(builder.build())
     }
 
-    /** End every session on this account, including this one. */
-    suspend fun revokeAllTokens() {
-        val url = ("$root/tokens").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        send(builder.build())
-    }
-
     /**
      * The libraries this account belongs to, and what is waiting on an answer.
      *
@@ -715,14 +651,6 @@ class ApiClient(
     suspend fun answerInvitation(libraryId: Int, accept: Boolean) {
         postJson("libraries/$libraryId/invite/" + if (accept) "accept" else "decline",
                  buildJsonObject { })
-    }
-
-    suspend fun joinLibrary(libraryId: Int) {
-        postJson("libraries/$libraryId/join", buildJsonObject { })
-    }
-
-    suspend fun leaveLibrary(libraryId: Int) {
-        postJson("libraries/$libraryId/leave", buildJsonObject { })
     }
 
     suspend fun libraryAccess(): LibraryAccess {
@@ -803,19 +731,6 @@ class ApiClient(
     /** Who is signed in. */
     suspend fun profile(): Profile =
         json.decodeFromString(Envelope.serializer(Profile.serializer()), get("profile")).data
-
-    /** Read the user's key-value preferences. */
-    suspend fun prefs(): Map<String, String> {
-        val json = json.decodeFromString<JsonObject>(get("profile/prefs"))
-        return json.mapValues { it.value.toString().trim('"') }
-    }
-
-    /** Save one or more preferences. Merges rather than replaces. */
-    suspend fun updatePrefs(prefs: Map<String, String>) {
-        postJson("profile/prefs", buildJsonObject {
-            prefs.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
-        }, "PATCH")
-    }
 
     /**
      * Ask the instance's metadata sources about an entry.
@@ -1203,290 +1118,6 @@ class ApiClient(
         return json.decodeFromString(Envelope.serializer(Item.serializer()), send(builder.build())).data
     }
 
-    /**
-     * Get all items with ETag support for delta sync.
-     *
-     * Returns a pair of (items, responseHeaders) where the headers contain
-     * ETag and Last-Modified for cache validation.
-     */
-    suspend fun getAllItemsWithHeaders(): Pair<List<Item>, Map<String, String>> {
-        val first = getItemsPage(page = 1)
-        val all = first.first.data.toMutableList()
-        val pages = first.first.meta?.pages ?: 1
-        for (page in 2..pages) {
-            all += getItemsPage(page).first.data
-        }
-        return all to first.second
-    }
-
-    /** Fetch one complete list page and preserve its response headers. */
-    private suspend fun getItemsPage(page: Int): Pair<ItemList, Map<String, String>> {
-        val url = ("$root/items").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder()
-            .url(url.newBuilder().addQueryParameter("per_page", "1000").addQueryParameter("page", page.toString()).build())
-            .header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-
-        val response = http.newCall(builder.build()).execute()
-        val headers = response.headers.toMap()
-        val text = response.body?.string() ?: throw Failure("Empty response")
-        val code = response.code
-        val ok = response.isSuccessful
-        response.close()
-        if (!ok) {
-            val detail = runCatching { json.decodeFromString(ApiErrorBody.serializer(), text).error }.getOrNull()
-            if (code == 401 && detail?.code == "token_invalid") {
-                throw SignedOut(detail.message ?: "That session has ended.")
-            }
-            throw Failure(detail?.message ?: "The server answered $code.", code)
-        }
-        return json.decodeFromString(ItemList.serializer(), text) to headers
-    }
-
-    /**
-     * Get a single item with ETag support.
-     *
-     * Returns a pair of (item, etag) where etag is null if not provided.
-     */
-    suspend fun getItemWithEtag(id: Int): Pair<Item, String?> {
-        val url = ("$root/items/$id").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        
-        val response = http.newCall(builder.build()).execute()
-        val etag = response.header("ETag")
-        val text = response.body?.string() ?: throw Failure("Empty response")
-        response.close()
-        
-        val item = json.decodeFromString(Envelope.serializer(Item.serializer()), text).data
-        return item to etag
-    }
-    
-    /**
-     * Conditional GET for items - returns null if not modified (304).
-     *
-     * Sends If-None-Match and If-Modified-Since headers based on cached values.
-     * Extracts response ETag and Last-Modified headers for sync metadata tracking.
-     */
-    data class ItemsResponse(val items: List<Item>, val etag: String?, val lastModified: String?, val complete: Boolean)
-    
-    suspend fun getItemsConditional(
-        etag: String?,
-        lastModified: String?
-    ): ItemsResponse? {
-        val base = ("$root/items").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val firstUrl = base.newBuilder()
-            .addQueryParameter("per_page", "1000")
-            .addQueryParameter("page", "1")
-            .build()
-        val builder = Request.Builder().url(firstUrl).header("Accept", "application/json")
-        if (token != null) builder.header("Authorization", "Bearer $token")
-        if (etag != null) builder.header("If-None-Match", etag)
-        if (lastModified != null) builder.header("If-Modified-Since", lastModified)
-
-        val response = http.newCall(builder.build()).execute()
-        if (response.code == 304) {
-            response.close()
-            return null
-        }
-
-        val responseEtag = response.header("ETag")
-        val responseLastModified = response.header("Last-Modified")
-        val text = response.body?.string() ?: throw Failure("Empty response")
-        val code = response.code
-        val ok = response.isSuccessful
-        response.close()
-
-        if (!ok) {
-            val detail = runCatching { json.decodeFromString(ApiErrorBody.serializer(), text).error }.getOrNull()
-            val message = detail?.message
-            if (code == 401 && detail?.code == "token_invalid") {
-                throw SignedOut(message ?: "That session has ended.")
-            }
-            throw Failure(message ?: if (code == 401) "Signed out. Sign in again." else "The server answered $code.", code)
-        }
-
-        val first = json.decodeFromString(ItemList.serializer(), text)
-        val all = first.data.toMutableList()
-        val declaredPages = first.meta?.pages
-        val pages = declaredPages ?: 1
-        for (page in 2..pages) {
-            all += getItemsPage(page).first.data
-        }
-        val complete = declaredPages != null || first.data.size < 1000
-        return ItemsResponse(all, responseEtag, responseLastModified, complete)
-    }
-
     suspend fun item(id: Int): Item =
         json.decodeFromString(Envelope.serializer(Item.serializer()), get("items/$id")).data
-
-    // -----------------------------------------------------------------------
-    // Push notifications
-    // -----------------------------------------------------------------------
-
-    /**
-     * Register or update a push notification token.
-     *
-     * The backend matches on platform + token, so this is idempotent: sending the
-     * same token again simply refreshes its last_used_at timestamp.
-     */
-    suspend fun registerPushToken(req: PushTokenRequest) {
-        postJson("push/tokens", buildJsonObject {
-            put("platform", JsonPrimitive(req.platform))
-            put("token", JsonPrimitive(req.token))
-        })
-    }
-
-    /** List registered push tokens (for debugging / audit). */
-    suspend fun listPushTokens(): List<PushToken> =
-        json.decodeFromString(PushTokenList.serializer(), get("push/tokens")).data
-
-    /**
-     * Revoke a single push token.
-     *
-     * Used when the user signs out or when the token is no longer valid.
-     */
-    suspend fun revokePushToken(id: Int) {
-        val url = ("$root/push/tokens/$id").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        send(builder.build())
-    }
-
-    /** Revoke all push tokens for this account. */
-    suspend fun revokeAllPushTokens() {
-        val url = ("$root/push/tokens").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        send(builder.build())
-    }
-
-    /**
-     * Push token registration request.
-     *
-     * `platform` is "android" or "ios", and `token` is the FCM/APNs token string.
-     */
-    data class PushTokenRequest(
-        val platform: String,
-        val token: String,
-    )
-
-    /**
-     * A registered push token.
-     *
-     * Carries the platform and a redacted version of the token for display.
-     */
-    @Serializable
-    data class PushToken(
-        val id: Int,
-        val platform: String,
-        /** Redacted token for display (last 8 chars visible). */
-        val token: String,
-        val lastUsedAt: String?,
-        val createdAt: String,
-    )
-
-    @Serializable
-    private data class PushTokenEnvelope(
-        val data: List<PushToken>,
-    )
-
-    @Serializable
-    private data class PushTokenList(
-        val data: List<PushToken>,
-    )
-
-    // -----------------------------------------------------------------------
-    // Web push notifications
-    // -----------------------------------------------------------------------
-
-    /** Register a web push subscription. */
-    suspend fun registerWebPushSubscription(req: WebPushSubscriptionRequest): Int {
-        val response = postJson("push/web", buildJsonObject {
-            put("endpoint", JsonPrimitive(req.endpoint))
-            put("p256dh_key", JsonPrimitive(req.p256dhKey))
-            put("auth_key", JsonPrimitive(req.authKey))
-        })
-        val root = json.parseToJsonElement(response).jsonObject
-        val data = root["data"]?.let { it as? JsonObject }
-            ?: throw Failure("Web push registration missing data")
-        return (data["subscription_id"]?.let { it as? JsonPrimitive }?.intOrNull)
-            ?: throw Failure("Web push registration missing subscription_id")
-    }
-
-    /** Get web push subscriptions for the current user. */
-    suspend fun getWebPushSubscriptions(): List<WebPushSubscription> {
-        val response = get("push/web")
-        val list = json.decodeFromString(WebPushSubscriptionList.serializer(), response)
-        return list.data
-    }
-
-    /** Revoke a web push subscription. */
-    suspend fun revokeWebPushSubscription(id: Int) {
-        val url = ("$root/push/web/$id").toHttpUrlOrNull()
-            ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).delete().header("Accept", "application/json")
-        token?.let { builder.header("Authorization", "Bearer $it") }
-        send(builder.build())
-    }
-
-    /** Fetch the admin push dashboard data. */
-    suspend fun getPushDashboard(): PushDashboardData =
-        json.decodeFromString(Envelope.serializer(PushDashboardData.serializer()), get("admin/push")).data
-
-    @Serializable
-    data class WebPushSubscriptionRequest(
-        val endpoint: String,
-        val p256dhKey: String,
-        val authKey: String,
-    )
-
-    @Serializable
-    data class WebPushSubscription(
-        val id: Int,
-        val endpoint: String,
-        val createdAt: String,
-    )
-
-    @Serializable
-    private data class WebPushSubscriptionList(
-        val data: List<WebPushSubscription>,
-    )
-
-    @Serializable
-    data class PushDashboardData(
-        val counts: PushCounts,
-        val tokens: List<AdminPushToken>,
-    )
-
-    @Serializable
-    data class PushCounts(
-        val byPlatform: PushPlatformCounts,
-        val byRole: Map<String, Int>,
-        val totalTokens: Int,
-    )
-
-    @Serializable
-    data class PushPlatformCounts(
-        val fcm: Int,
-        val apns: Int,
-        val web: Int,
-    )
-
-    @Serializable
-    data class AdminPushToken(
-        val id: Int,
-        val platform: String,
-        val userId: Int,
-        val username: String,
-        val displayName: String?,
-        val role: String,
-        val registeredAt: String,
-        val lastUsedAt: String?,
-    )
 }

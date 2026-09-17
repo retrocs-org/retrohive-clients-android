@@ -19,7 +19,6 @@ import org.retrocs.retrohive.data.Library
 import org.retrocs.retrohive.data.LibraryMember
 import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.net.ApiClient
-import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * A library's own settings, for the person who owns it.
@@ -42,7 +41,6 @@ fun LibrarySettingsScreen(
     onDone: () -> Unit,
     onSaved: () -> Unit = {},
     onSignedOut: () -> Unit = {},
-    syncManager: SyncManager? = null,
 ) {
     var name by remember(library.id) { mutableStateOf(library.name) }
     var description by remember(library.id) { mutableStateOf(library.description.orEmpty()) }
@@ -94,19 +92,22 @@ fun LibrarySettingsScreen(
         scope.launch {
             val client = session.client() ?: return@launch
             saving = true
-            val fields = buildJsonObject {
-                put("name", JsonPrimitive(name.trim()))
-                if (description != library.description.orEmpty()) {
-                    put("description", JsonPrimitive(description))
-                }
-                if (library.isPersonal != true && shared != (library.kind == "public")) {
-                    put("kind", JsonPrimitive(if (shared) "public" else "private"))
-                }
-                if (photoApproval != (library.photoApproval == true)) {
-                    put("photo_approval", JsonPrimitive(photoApproval))
-                }
-            }
             try {
+                // Only what changed. The engine leaves a field it was not sent
+                // alone, which is what stops a rename from switching approval
+                // off on a shelf that had asked for it.
+                val fields = buildJsonObject {
+                    put("name", JsonPrimitive(name.trim()))
+                    if (description != library.description.orEmpty()) {
+                        put("description", JsonPrimitive(description))
+                    }
+                    if (library.isPersonal != true && shared != (library.kind == "public")) {
+                        put("kind", JsonPrimitive(if (shared) "public" else "private"))
+                    }
+                    if (photoApproval != (library.photoApproval == true)) {
+                        put("photo_approval", JsonPrimitive(photoApproval))
+                    }
+                }
                 withContext(Dispatchers.IO) { client.updateLibrary(library.id, fields) }
                 // The switcher holds its own copy of the list, and a renamed
                 // shelf that still reads as the old name in the bar looks like a
@@ -119,10 +120,6 @@ fun LibrarySettingsScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                syncManager?.queue("Library", "update", buildJsonObject {
-                    put("id", JsonPrimitive(library.id))
-                    fields.forEach { (key, value) -> put(key, value) }
-                }.toString())
                 problem = e.message ?: "That did not save."
             }
             saving = false
@@ -285,21 +282,10 @@ fun LibrarySettingsScreen(
             session = session,
             onDismiss = { inviting = false },
             onInvite = { userId, level ->
-                scope.launch {
-                    val client = session.client() ?: return@launch
-                    try {
-                        withContext(Dispatchers.IO) { client.inviteToLibrary(library.id, userId, level) }
-                        memberTick++
-                        inviting = false
-                    } catch (e: Exception) {
-                        syncManager?.queue("Library", "invite", buildJsonObject {
-                            put("libraryId", JsonPrimitive(library.id))
-                            put("userId", JsonPrimitive(userId))
-                            put("level", JsonPrimitive(level))
-                        }.toString())
-                        problem = e.message ?: "That did not send."
-                    }
-                }
+                val client = session.client() ?: return@InviteToLibraryDialog
+                withContext(Dispatchers.IO) { client.inviteToLibrary(library.id, userId, level) }
+                memberTick++
+                inviting = false
             },
         )
     }

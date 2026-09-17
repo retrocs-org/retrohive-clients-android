@@ -17,7 +17,6 @@ import kotlinx.serialization.json.buildJsonObject
 import org.retrocs.retrohive.data.NotificationPref
 import org.retrocs.retrohive.data.Session
 import org.retrocs.retrohive.net.ApiClient
-import org.retrocs.retrohive.sync.SyncManager
 
 /**
  * How somebody wants to be told things.
@@ -32,7 +31,6 @@ fun NotificationsScreen(
     session: Session,
     onDone: () -> Unit,
     onSignedOut: () -> Unit = {},
-    syncManager: SyncManager? = null,
 ) {
     var prefs by remember { mutableStateOf<List<NotificationPref>>(emptyList()) }
     /** What was there when the page loaded, so only real changes are sent. */
@@ -89,15 +87,15 @@ fun NotificationsScreen(
         saving = true
         problem = null
         scope.launch {
-            val payload = buildJsonObject {
-                touched.forEach { p ->
-                    put(p.kind, buildJsonObject {
-                        put("in_app", JsonPrimitive(p.inApp))
-                        put("by_mail", JsonPrimitive(p.byMail))
-                    })
-                }
-            }
             try {
+                val payload = buildJsonObject {
+                    touched.forEach { p ->
+                        put(p.kind, buildJsonObject {
+                            put("in_app", JsonPrimitive(p.inApp))
+                            put("by_mail", JsonPrimitive(p.byMail))
+                        })
+                    }
+                }
                 withContext(Dispatchers.IO) { client.updateNotificationPrefs(payload) }
                 // Re-read, so the page agrees with what was stored. A kind that
                 // was inheriting a default is explicit afterwards, which is a
@@ -110,7 +108,6 @@ fun NotificationsScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                syncManager?.queue("Notification", "update", payload.toString())
                 problem = e.message ?: "That did not work."
             }
             saving = false

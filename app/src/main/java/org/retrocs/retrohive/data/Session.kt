@@ -1,8 +1,6 @@
 package org.retrocs.retrohive.data
 
 import android.content.Context
-import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -105,9 +103,10 @@ class Session(context: Context) {
     /**
      * Which Catppuccin flavour this device wears.
      *
-     * Kept across launches. Synced to the server so every device shows the
-     * same thing - a phone at night and a tablet at the kitchen table both
-     * wearing the flavour this person chose once, not two guesses.
+     * Kept across launches, unlike the working library: a library is where
+     * somebody is working now, and a theme is what they like. Not on the server,
+     * because it belongs to the device rather than the account - the same person
+     * may want the darkest flavour on a phone at night and another on a tablet.
      */
     var flavourSlug: String = prefs.getString(KEY_FLAVOUR, null) ?: "mocha"
         private set
@@ -115,39 +114,6 @@ class Session(context: Context) {
     fun chooseFlavour(slug: String) {
         flavourSlug = slug
         prefs.edit().putString(KEY_FLAVOUR, slug).apply()
-        if (isSignedIn) {
-            val client = client()
-            if (client != null) {
-                kotlinx.coroutines.GlobalScope.launch {
-                    try {
-                        client.updatePrefs(mapOf("theme.flavour" to slug))
-                    } catch (_: Throwable) {
-                        // Silent - the next sync will catch up.
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Fetch the saved theme from the server and apply it.
-     *
-     * Called on launch when signed in. If the server has a preference, it
-     * overrides the local one; otherwise the local choice stands.
-     */
-    suspend fun syncTheme() {
-        val client = client() ?: return
-        try {
-            val prefs = client.prefs()
-            val serverFlavour = prefs["theme.flavour"]
-            if (serverFlavour != null && serverFlavour.isNotBlank()) {
-                flavourSlug = serverFlavour
-                this.prefs.edit().putString(KEY_FLAVOUR, serverFlavour).apply()
-            }
-        } catch (_: Throwable) {
-            // The user already has a locally saved theme - no need to disturb
-            // them with an error if the server is unreachable.
-        }
     }
 
     val isSignedIn: Boolean get() = token != null && root != null

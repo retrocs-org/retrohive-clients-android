@@ -53,13 +53,25 @@ EMULATOR_DNS := $(if $(DNS),-dns-server $(DNS),)
 #   make run AVD=pixel8
 AVD ?=
 
-# Gradle pinned to 8.7 by the wrapper: the Android plugin here is 8.5.2, which
-# requires it and does not run on Gradle 9.
+# Gradle pinned by the wrapper, and this is the number that decides it.
+#
+# `make wrapper` re-pins to exactly this version, so it is the one that matters -
+# editing gradle-wrapper.properties by hand is undone on the next run. That is
+# what happened when the plugin moved: the properties file said 8.9, this said
+# 8.7, and every build failed with "Minimum supported Gradle version is 8.9.
+# Current version is 8.7" while the file on disk plainly said 8.9.
+#
+# 8.9 because the Android plugin is 8.7.3, which requires it; 8.7.3 because
+# compileSdk 35 requires it; 35 because Google Play requires it of any upload.
+# Each step is forced by the one before it.
+#
+# Not 9.x: AGP 8.7 does not run on Gradle 9, whatever the system Gradle happens
+# to be - which is why the wrapper exists rather than calling `gradle` directly.
 GRADLE_VERSION := 8.9
 
 # Java 17, found rather than assumed.
 #
-# The build sets jvmTarget 17 and the Android plugin is 8.5.2, which does not
+# The build sets jvmTarget 17 and the Android plugin is 8.7.3, which does not
 # understand a newer JDK. When Gradle picks up whatever `java` happens to be on
 # the path - Homebrew installs 26 now - the failure is the single line
 #

@@ -33,3 +33,4 @@
 - An https-only instance address, refused with a reason rather than a failed request
 - GPL v3.0, matching the engine and the web client
 - Targets API 35, which Google Play requires
+- Gradle 8.9 pinned in the repository rather than left to each machine

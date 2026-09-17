@@ -1,7 +1,6 @@
 package org.retrocs.retrohive.data
 
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
@@ -13,45 +12,6 @@ import androidx.security.crypto.MasterKey
  * is not a token. Plain SharedPreferences is XML anybody can read.
  */
 class TokenStore(context: Context) {
-    companion object {
-        private const val KEY_PUSH_TOKEN = "push_token"
-
-        private fun getEncryptedPrefs(context: Context): EncryptedSharedPreferences {
-            val key = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            @Suppress("DEPRECATION")
-            return EncryptedSharedPreferences.create(
-                context,
-                "retrohive.tokens",
-                key,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            ) as EncryptedSharedPreferences
-        }
-
-        private fun getPrefs(context: Context): SharedPreferences {
-            return context.getSharedPreferences("retrohive", Context.MODE_PRIVATE)
-        }
-
-
-        fun pushToken(context: Context): String? =
-            getEncryptedPrefs(context).getString(KEY_PUSH_TOKEN, null)
-
-        fun storePushToken(context: Context, token: String) {
-            getEncryptedPrefs(context).edit()
-                .putString(KEY_PUSH_TOKEN, token)
-                .apply()
-        }
-
-        fun forgetPushToken(context: Context) {
-            getEncryptedPrefs(context).edit()
-                .remove(KEY_PUSH_TOKEN)
-                .apply()
-        }
-
-    }
-
     private val prefs = run {
         val key = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)

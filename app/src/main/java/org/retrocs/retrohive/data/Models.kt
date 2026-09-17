@@ -338,7 +338,6 @@ data class Item(
     @SerialName("sold_price") val soldPrice: Double? = null,
     @SerialName("sold_on") val soldOn: String? = null,
     @SerialName("sold_currency") val soldCurrency: String? = null,
-    @SerialName("last_modified") val lastModified: String? = null,
 )
 
 /** A list of places, named so the serializer is generated like every other. */
@@ -1103,40 +1102,3 @@ data class DirectoryPerson(
 
 @Serializable
 data class DirectoryList(val data: List<DirectoryPerson> = emptyList())
-
-@Serializable
-data class AnalyticsData(
-    val inventory: List<TimeSeriesPoint> = emptyList(),
-    val value: List<TimeSeriesPoint> = emptyList(),
-    val status: List<StatusTrendPoint> = emptyList(),
-    val totals: AnalyticsTotals = AnalyticsTotals(),
-    val currency: String = "",
-)
-
-@Serializable
-data class TimeSeriesPoint(
-    val month: String = "",
-    val total: Int = 0,
-    val value: Double = 0.0,
-)
-
-@Serializable
-data class StatusTrendPoint(
-    val month: String = "",
-    val owned: Int = 0,
-    val wishlist: Int = 0,
-    val sold: Int = 0,
-)
-
-@Serializable
-data class AnalyticsTotals(
-    val items: Int = 0,
-    val owned: Int = 0,
-    val wishlist: Int = 0,
-    val sold: Int = 0,
-    val total_spend: Double? = null,
-    val total_value: Double? = null,
-)
-
-@Serializable
-data class AnalyticsEnvelope(val data: AnalyticsData, val meta: Meta? = null)

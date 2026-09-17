@@ -5,8 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,7 +37,6 @@ fun TokensScreen(session: Session, onDone: () -> Unit, onSignedOut: () -> Unit =
     var loading by remember { mutableStateOf(true) }
     var problem by remember { mutableStateOf<String?>(null) }
     var confirming by remember { mutableStateOf<AppToken?>(null) }
-    var confirmingAll by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     suspend fun load() {
@@ -60,36 +57,11 @@ fun TokensScreen(session: Session, onDone: () -> Unit, onSignedOut: () -> Unit =
 
     LaunchedEffect(Unit) { load() }
 
-    fun revokeAll() {
-        scope.launch {
-            try {
-                val client = session.client() ?: return@launch
-                withContext(Dispatchers.IO) { client.revokeAllTokens() }
-                load()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ApiClient.SignedOut) {
-                session.signedOutByServer(e.message ?: "That session has ended.")
-                onSignedOut()
-            } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
-            }
-            confirmingAll = false
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("App access") },
                 navigationIcon = { TextButton(onClick = onDone) { Text("Done") } },
-                actions = {
-                    if (tokens.isNotEmpty()) {
-                        TextButton(onClick = { confirmingAll = true }) {
-                            Text("Revoke all")
-                        }
-                    }
-                },
             )
         },
     ) { padding ->
@@ -188,22 +160,6 @@ fun TokensScreen(session: Session, onDone: () -> Unit, onSignedOut: () -> Unit =
             dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
         )
     }
-
-    if (confirmingAll) {
-        AlertDialog(
-            onDismissRequest = { confirmingAll = false },
-            title = { Text("Revoke all sessions?") },
-            text = {
-                Text("This ends every signed-in device on this account, including this one. You will be signed out and have to sign in again.")
-            },
-            confirmButton = {
-                TextButton(onClick = { revokeAll() }) {
-                    Text("Revoke all", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmingAll = false }) { Text("Cancel") } },
-        )
-    }
 }
 
 /**
@@ -213,8 +169,8 @@ fun TokensScreen(session: Session, onDone: () -> Unit, onSignedOut: () -> Unit =
  * you, and what is open to anybody. They are different questions - the middle one
  * is the only one with a decision in it - and a single list would bury it.
  *
- * The first tab lets you leave a library you joined. The second accepts or
- * declines an invitation. The third lets you join an open shelf.
+ * Read-only. Accepting an invitation or joining a shelf has consequences for
+ * other people, and those live where the whole picture is visible.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -229,8 +185,6 @@ fun LibraryAccessScreen(
     var showing by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    val refreshState = rememberPullToRefreshState()
     /** The one being declined, which is the answer worth asking twice. */
     var declining by remember { mutableStateOf<LibraryMembership?>(null) }
     /** Both buttons off while one is in flight, so a double tap cannot send
@@ -238,120 +192,36 @@ fun LibraryAccessScreen(
     var answering by remember { mutableStateOf(false) }
     /** Bumped after an answer, to re-read rather than edit the lists by hand. */
     var reload by remember { mutableStateOf(0) }
-    /** The one being left, which needs confirming. */
-    var leaving by remember { mutableStateOf<LibraryMembership?>(null) }
-    /** Which tab is busy with join or leave, so the buttons are mutually exclusive. */
-    var mutating by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    suspend fun showSuccess(message: String) {
-        snackbarHostState.showSnackbar(message)
-    }
-
-    fun onRefresh() {
-        scope.launch {
-            isRefreshing = true
-            try {
-                val client = session.client() ?: return@launch
-                access = withContext(Dispatchers.IO) { client.libraryAccess() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ApiClient.SignedOut) {
-                session.signedOutByServer(e.message ?: "That session has ended.")
-                onSignedOut()
-            } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
-            }
-            isRefreshing = false
-        }
-    }
 
     /**
-     * Answer an invitation, updating the UI optimistically.
+     * Answer, then re-read.
      *
      * Accepting moves a library out of `invites` and into `mine`; declining
-     * removes it. On failure, the UI reverts and reloads from the server.
+     * removes it. Both are the server's business, and a client editing its own
+     * copy of those lists would be guessing at what happened.
      */
     fun answer(libraryId: Int, accept: Boolean) {
         val client = session.client() ?: return
         answering = true
         scope.launch {
-            val originalMine = access.mine
-            val originalInvites = access.invitations
             try {
                 withContext(Dispatchers.IO) { client.answerInvitation(libraryId, accept) }
-                if (accept) showSuccess("Invitation accepted") else showSuccess("Invitation declined")
-                val invited = access.invitations.find { it.id == libraryId } ?: return@launch
-                access = LibraryAccess(
-                    mine = originalMine + invited.copy(accessLabel = "contributor"),
-                    invitations = access.invitations - invited,
-                    joinable = access.joinable,
-                )
+                // The libraries in the bar change with this: one just accepted is
+                // one somebody can switch to.
+                //
+                // A callback, not `session.loadLibraries()` - that is the iOS
+                // Session's method and this one has no such member. Android
+                // refreshes the bar by telling the activity, the way
+                // InstanceLibrariesScreen already does.
                 onLibrariesChanged()
+                reload++
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 problem = e.message ?: "That did not work."
-                access = LibraryAccess(mine = originalMine, invitations = originalInvites, joinable = access.joinable)
             }
             answering = false
-        }
-    }
-
-    /**
-     * Join an open library, updating the UI optimistically.
-     *
-     * The engine grants contributor where the library is open to write and viewer
-     * otherwise, and never downgrades somebody already holding more.
-     */
-    fun join(libraryId: Int) {
-        val client = session.client() ?: return
-        mutating = 2
-        scope.launch {
-            val originalMine = access.mine
-            val openLibrary = access.joinable.find { it.id == libraryId } ?: return@launch
-            access = access.copy(mine = originalMine + openLibrary.copy(accessLabel = "contributor"))
-            try {
-                withContext(Dispatchers.IO) { client.joinLibrary(libraryId) }
-                showSuccess("Joined")
-                onLibrariesChanged()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
-                access = access.copy(mine = originalMine)
-                reload++
-            }
-            mutating = null
-        }
-    }
-
-    /**
-     * Leave the library you belong to, updating the UI optimistically.
-     *
-     * Refused on a personal library and on a library this account owns outright -
-     * leaving one's own library would strand it.
-     */
-    fun leave(libraryId: Int) {
-        val client = session.client() ?: return
-        mutating = 0
-        scope.launch {
-            val originalMine = access.mine
-            val leavingLibrary = access.mine.find { it.id == libraryId } ?: return@launch
-            access = access.copy(mine = access.mine - leavingLibrary)
-            try {
-                withContext(Dispatchers.IO) { client.leaveLibrary(libraryId) }
-                showSuccess("Left library")
-                onLibrariesChanged()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
-                access = access.copy(mine = originalMine)
-                reload++
-            }
-            mutating = null
         }
     }
 
@@ -386,7 +256,6 @@ fun LibraryAccessScreen(
                 navigationIcon = { TextButton(onClick = onDone) { Text("Done") } },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             ScrollableTabRow(selectedTabIndex = showing, edgePadding = 12.dp) {
@@ -409,20 +278,14 @@ fun LibraryAccessScreen(
                 }
             }
 
-            PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = ::onRefresh,
-                state = refreshState,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                if (loading) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                    return@PullToRefreshBox
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
+                return@Column
+            }
 
-                LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.weight(1f)) {
                 if (rows.isEmpty()) {
                     item {
                         // Three different kinds of nothing, and only one is a gap.
@@ -460,13 +323,6 @@ fun LibraryAccessScreen(
                         // be sent again by whoever sent it.
                         if (showing == 1) {
                             Row {
-                                if (answering) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
                                 TextButton(
                                     enabled = !answering,
                                     onClick = { answer(library.id, true) },
@@ -479,39 +335,19 @@ fun LibraryAccessScreen(
                                 }
                             }
                         }
-
-                        // Leaving a library you belong to is confirmed: walking
-                        // away from an account that is yours is fine, but walking
-                        // away from one you own would strand it, and the engine
-                        // refuses that anyway.
-                        if (showing == 0) {
-                            Row {
-                                if (mutating == 0) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                TextButton(
-                                    enabled = mutating != 0,
-                                    onClick = { leaving = library },
-                                ) { Text("Leave", color = MaterialTheme.colorScheme.error) }
-                            }
-                        }
-
-                        // Joining an open library is a one-tap accept - the server
-                        // answers "not open" if it is not, and the row reloads.
-                        if (showing == 2) {
-                            TextButton(
-                                enabled = mutating != 2,
-                                onClick = { join(library.id) },
-                            ) { Text(if (mutating == 2) "Joining…" else "Join") }
-                        }
                     }
                     HorizontalDivider()
                 }
-
+                if (showing == 2 && rows.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Joining a library is done on the web client.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
+                }
                 problem?.let {
                     item {
                         Text(it, color = MaterialTheme.colorScheme.error,
@@ -519,7 +355,6 @@ fun LibraryAccessScreen(
                              modifier = Modifier.padding(20.dp))
                     }
                 }
-            }
             }
         }
     }
@@ -539,25 +374,6 @@ fun LibraryAccessScreen(
             },
             dismissButton = {
                 TextButton(onClick = { declining = null }) { Text("Cancel") }
-            },
-        )
-    }
-
-    leaving?.let { target ->
-        AlertDialog(
-            onDismissRequest = { leaving = null },
-            title = { Text("Leave this library?") },
-            text = {
-                Text("You will lose access until invited again — this does not " +
-                     "affect what other members keep.")
-            },
-            confirmButton = {
-                TextButton(onClick = { leave(target.id); leaving = null }) {
-                    Text("Leave", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { leaving = null }) { Text("Cancel") }
             },
         )
     }

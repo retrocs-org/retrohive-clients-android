@@ -114,14 +114,6 @@ fun BrowseScreen(
     scannedCode: String? = null,
     onScanRequested: () -> Unit = {},
     onScanHandled: () -> Unit = {},
-    /**
-     * The tag being filtered by, or every one.
-     *
-     * Owned by the activity because the control for it lives in the bar.
-     */
-    tagFilter: String? = null,
-    onTagFilterChange: (String?) -> Unit = {},
-    allTags: List<org.retrocs.retrohive.data.Tag> = emptyList(),
 ) {
     var items by remember(domain) { mutableStateOf<List<Item>>(emptyList()) }
     var search by remember(domain) { mutableStateOf("") }
@@ -156,7 +148,7 @@ fun BrowseScreen(
                              // them exclusive.
                              if (wishlist) Status.WISHLIST
                              else if (sold) Status.SOLD else null,
-                             sort, platform, tagFilter)
+                             sort, platform)
             }
             items = if (replacing) rows else items + rows
             pages = total
