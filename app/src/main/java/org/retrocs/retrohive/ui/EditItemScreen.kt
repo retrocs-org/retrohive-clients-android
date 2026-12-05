@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -99,34 +100,72 @@ fun EditItemScreen(
     var placeOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(itemId) {
+    val draft = remember(session.localKey, itemId) { session.draft("edit:$itemId") }
+    val catalog = session.catalog()
+    var baseline by remember(draft, itemId) { mutableStateOf<Map<String, String>?>(null) }
+    var completed by remember(draft, itemId) { mutableStateOf(false) }
+    var discardDraft by remember { mutableStateOf(false) }
+
+    fun fields() = mapOf(
+        "condition" to condition.slug, "status" to status.slug,
+        "location" to (locationId?.toString() ?: ""), "notes" to notes, "tags" to tags,
+        "acquiredPrice" to acquiredPrice, "soldPrice" to soldPrice,
+        "soldOn" to soldOn, "acquiredOn" to acquiredOn,
+        "soldCurrency" to soldCurrency, "acquiredCurrency" to acquiredCurrency,
+    )
+
+    fun loadFields(fetched: Item) {
+        val original = mapOf(
+            "condition" to Condition.from(fetched.condition).slug,
+            "status" to Status.from(fetched.status).slug,
+            "location" to (fetched.location?.id?.toString() ?: ""),
+            "notes" to fetched.notes.orEmpty(), "tags" to fetched.tags.joinToString(", "),
+            "acquiredPrice" to fetched.acquiredPrice?.toString().orEmpty(),
+            "soldPrice" to fetched.soldPrice?.toString().orEmpty(),
+            "soldOn" to fetched.soldOn.orEmpty(), "acquiredOn" to fetched.acquiredOn.orEmpty(),
+            "soldCurrency" to (fetched.soldCurrency ?: fetched.currency ?: "SEK"),
+            "acquiredCurrency" to (fetched.currency ?: "SEK"),
+        )
+        val restored = original + draft?.read().orEmpty()
+        condition = Condition.from(restored["condition"])
+        status = Status.from(restored["status"])
+        locationId = restored["location"]?.toIntOrNull()
+        notes = restored.getValue("notes")
+        tags = restored.getValue("tags")
+        acquiredPrice = restored.getValue("acquiredPrice")
+        soldPrice = restored.getValue("soldPrice")
+        soldOn = restored.getValue("soldOn")
+        acquiredOn = restored.getValue("acquiredOn")
+        soldCurrency = restored.getValue("soldCurrency")
+        acquiredCurrency = restored.getValue("acquiredCurrency")
+        baseline = original
+        item = fetched
+    }
+
+    val original = baseline
+    val changes = if (original == null) emptyMap() else fields().filter { (key, value) -> original[key] != value }
+    androidx.compose.runtime.SideEffect {
+        if (original != null && !completed) {
+            draft?.write(if (changes.isEmpty()) changes else changes + ("title" to item?.title.orEmpty()))
+        }
+    }
+
+    LaunchedEffect(itemId, draft) {
         val client = session.client() ?: return@LaunchedEffect
         try {
-            val fetched = withContext(Dispatchers.IO) { client.item(itemId) }
-            item = fetched
-            // From the entry, not from a default. A form that opens on "Not
-            // graded" over something graded Mint is one save away from losing
-            // the grade.
-            condition = Condition.from(fetched.condition)
-            status = Status.from(fetched.status)
-            locationId = fetched.location?.id
-            notes = fetched.notes.orEmpty()
-            tags = fetched.tags.joinToString(", ")
-            acquiredPrice = fetched.acquiredPrice?.let { "%.2f".format(it) }.orEmpty()
-            soldPrice = fetched.soldPrice?.let { "%.2f".format(it) }.orEmpty()
-            soldOn = fetched.soldOn.orEmpty()
-            acquiredOn = fetched.acquiredOn.orEmpty()
-            // The sale's own currency, falling back to the entry's: a sale with
-            // nothing said was made in the money the copy was bought in, which is
-            // the rule the engine applies too.
-            soldCurrency = fetched.soldCurrency ?: fetched.currency ?: "SEK"
-            acquiredCurrency = fetched.currency ?: "SEK"
+            val fetched = try {
+                withContext(Dispatchers.IO) { client.item(itemId) }
+            } catch (e: ApiClient.Failure) {
+                if (e.code != 0) throw e
+                withContext(Dispatchers.IO) { catalog?.read()?.items?.firstOrNull { it.id == itemId } } ?: throw e
+            }
+            loadFields(fetched)
             // A failure leaves the list empty and the field keeps the entry's own
             // value, which is better than a picker with nothing in it.
             currencies = runCatching {
                 withContext(Dispatchers.IO) { client.currencies() }
             }.getOrDefault(emptyList())
-            places = withContext(Dispatchers.IO) { client.locations(libraryId) }
+            places = withContext(Dispatchers.IO) { client.locations(fetched.library?.id ?: libraryId) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiClient.SignedOut) {
@@ -138,12 +177,7 @@ fun EditItemScreen(
     }
 
     val current = item
-    val changed = current != null && (
-        condition.slug != (current.condition ?: "unknown") ||
-        status.slug != (current.status ?: "owned") ||
-        locationId != current.location?.id ||
-        notes.trim() != current.notes.orEmpty()
-    )
+    val changed = changes.isNotEmpty()
 
     fun remove() {
         val client = session.client() ?: return
@@ -152,6 +186,8 @@ fun EditItemScreen(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { client.deleteItem(itemId) }
+                completed = true
+                draft?.write(emptyMap())
                 onRemoved()
             } catch (e: CancellationException) {
                 throw e
@@ -225,12 +261,18 @@ fun EditItemScreen(
                 put("currency", JsonPrimitive(acquiredCurrency))
             }
         }
-        if (body.isEmpty()) return
+        val fieldKeys = mapOf("location_id" to "location", "acquired_on" to "acquiredOn",
+            "sold_on" to "soldOn", "acquired_price" to "acquiredPrice", "sold_price" to "soldPrice",
+            "currency" to "acquiredCurrency", "sold_currency" to "soldCurrency")
+        val patch = JsonObject(body.filterKeys { (fieldKeys[it] ?: it) in changes })
+        if (patch.isEmpty()) return
         saving = true
         problem = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { client.updateItem(itemId, body) }
+                withContext(Dispatchers.IO) { client.updateItem(itemId, patch) }
+                completed = true
+                draft?.write(emptyMap())
                 onDone()
             } catch (e: CancellationException) {
                 throw e
@@ -247,12 +289,30 @@ fun EditItemScreen(
         }
     }
 
+    if (discardDraft) {
+        AlertDialog(
+            onDismissRequest = { discardDraft = false },
+            title = { Text("Discard your changes?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    completed = true
+                    draft?.write(emptyMap())
+                    onDone()
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { discardDraft = false }) { Text("Keep editing") } },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(current?.title ?: "Edit") },
-                navigationIcon = { TextButton(onClick = onDone) { Text("Cancel") } },
+                navigationIcon = { TextButton(onClick = onDone, enabled = !saving) { Text("Back") } },
                 actions = {
+                    if (changed) TextButton(onClick = { discardDraft = true }, enabled = !saving) {
+                        Text("Discard")
+                    }
                     TextButton(onClick = { save() }, enabled = changed && !saving) {
                         Text(if (saving) "Saving…" else "Save")
                     }

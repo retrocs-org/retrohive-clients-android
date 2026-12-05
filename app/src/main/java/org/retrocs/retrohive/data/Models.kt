@@ -169,7 +169,7 @@ data class AdminLibraryList(val data: List<AdminLibrary>, val meta: Meta? = null
 
 /** A named thing with an id - a platform, a category, a company. */
 @Serializable
-data class Ref(val id: Int? = null, val name: String? = null)
+data class Ref(val id: Int? = null, val name: String? = null, val slug: String? = null)
 
 /**
  * The cover picture, which the API resolves for us.
@@ -245,6 +245,10 @@ enum class Status(val slug: String, val label: String) {
 data class Item(
     val id: Int,
     val title: String,
+    val library: Ref? = null,
+    @SerialName("sort_title") val sortTitle: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
     val subtitle: String? = null,
     @SerialName("release_year") val releaseYear: Int? = null,
     @SerialName("kind_label") val kindLabel: String? = null,

@@ -21,3 +21,6 @@ captures/
 # Gradle's own advice is to commit the whole wrapper, and this is why.
 
 .DS_Store
+
+# Release output from tools/release.py - rebuilt, never committed.
+/dist/

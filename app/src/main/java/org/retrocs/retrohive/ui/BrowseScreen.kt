@@ -35,7 +35,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,6 +117,9 @@ fun BrowseScreen(
     scannedCode: String? = null,
     onScanRequested: () -> Unit = {},
     onScanHandled: () -> Unit = {},
+    onAddBarcode: (String) -> Unit,
+    onOpenScan: (Int) -> Unit,
+    onScanNext: () -> Unit,
 ) {
     var items by remember(domain) { mutableStateOf<List<Item>>(emptyList()) }
     var search by remember(domain) { mutableStateOf("") }
@@ -121,7 +127,24 @@ fun BrowseScreen(
     var pages by remember(domain) { mutableStateOf(1) }
     var loading by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var notFound by remember { mutableStateOf<String?>(null) }
+    var scanChoices by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var offlineScan by remember { mutableStateOf<String?>(null) }
+    var offlineCursor by remember { mutableStateOf<String?>(null) }
+    val catalog = session.catalog()
+    val status = if (wishlist) Status.WISHLIST else if (sold) Status.SOLD else null
+    var request by remember { mutableStateOf(0) }
+
+    LaunchedEffect(catalog, refreshKey) {
+        val client = session.client() ?: return@LaunchedEffect
+        if (catalog == null) return@LaunchedEffect
+        try {
+            withContext(Dispatchers.IO) { catalog.refresh(client) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Live browsing remains available if an instance lacks sync.
+        }
+    }
     var sortOpen by remember { mutableStateOf(false) }
     // Whether a search looks in every section or only this one.
     //
@@ -132,89 +155,110 @@ fun BrowseScreen(
     var everywhere by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
-    suspend fun fetch(replacing: Boolean) {
+    suspend fun fetch(replacing: Boolean, reconnect: Boolean = false) {
         val client = session.client() ?: return
+        val sequence = ++request
+        val query = search
+        val section = if (query.isNotBlank() && everywhere) null else domain
+        val nextPage = if (replacing || offlineCursor != null) 1 else page + 1
         loading = true
         problem = null
         try {
-            // Null domain means every section - but only while there is
-            // something to search for. An empty box is the section somebody is
-            // standing in, which is what the four tabs are for.
-            val scope = if (search.isNotBlank() && everywhere) null else domain
-            val (rows, total) = withContext(Dispatchers.IO) {
-                client.items(scope, libraryId, search, page,
-                             // One status, so one list at a time: Wanted and Sold
-                             // are both "not on the shelf" and the bar keeps
-                             // them exclusive.
-                             if (wishlist) Status.WISHLIST
-                             else if (sold) Status.SOLD else null,
-                             sort, platform)
+            if (offlineCursor != null && !reconnect) {
+                val cached = withContext(Dispatchers.IO) {
+                    catalog?.read()?.browse(section, libraryId, query, status, sort, platform)
+                }
+                if (cached != null) {
+                    if (sequence == request) items = cached
+                    return
+                }
             }
-            items = if (replacing) rows else items + rows
+            val (rows, total) = withContext(Dispatchers.IO) {
+                client.items(section, libraryId, query, nextPage, status, sort, platform)
+            }
+            if (sequence != request) return
+            items = if (nextPage == 1) rows else (items + rows).distinctBy(Item::id)
+            page = nextPage
             pages = total
+            offlineCursor = null
         } catch (e: CancellationException) {
-            // Not a failure, and not ours to swallow: a cancelled coroutine
-            // throws, and catching it as an Exception painted "The coroutine
-            // scope left the composition" across the screen in red.
             throw e
         } catch (e: ApiClient.SignedOut) {
-            // The whole app goes back to the sign-in screen; there is nothing
-            // for this list to display.
             session.signedOutByServer(e.message ?: "That session has ended.")
             onSignedOut()
         } catch (e: Exception) {
-            problem = e.message ?: "That did not work."
-            // A failed page two leaves page one on screen and the counter where
-            // it was, so pressing again retries rather than skipping a page.
-            if (!replacing) page -= 1
+            val cached = if (e is ApiClient.Failure && e.code == 0) {
+                withContext(Dispatchers.IO) {
+                    catalog?.read()?.let { it.cursor to it.browse(section, libraryId, query, status, sort, platform) }
+                }
+            } else null
+            if (sequence != request) return
+            if (cached != null) {
+                offlineCursor = cached.first
+                items = cached.second
+                page = 1
+                pages = 1
+            } else {
+                if (replacing) items = emptyList()
+                offlineCursor = null
+                problem = e.message ?: "Could not load the catalogue."
+            }
+        } finally {
+            if (sequence == request) loading = false
         }
-        loading = false
     }
 
-    fun reload() = scope.launch { page = 1; fetch(replacing = true) }
+    fun reload(reconnect: Boolean = false) = scope.launch {
+        fetch(replacing = true, reconnect = reconnect)
+        if (reconnect && offlineCursor == null) {
+            val client = session.client() ?: return@launch
+            try {
+                withContext(Dispatchers.IO) { catalog?.refresh(client) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A failed refresh leaves the previous complete snapshot in place.
+            }
+        }
+    }
 
-    /**
-     * What the shelf has with that code.
-     *
-     * One match opens it. More than one is a real case - two copies of the same
-     * release - and the list is filtered to them rather than a choice being
-     * forced, because "which of these two" is a question the entries themselves
-     * answer better than a dialog.
-     */
-    fun lookUp(code: String) = scope.launch {
-        val client = session.client() ?: return@launch
+    fun showMatches(matches: List<Item>) {
+        if (matches.size == 1) onOpenScan(matches.single().id)
+        else scanChoices = matches
+    }
+
+    suspend fun lookUp(code: String) {
+        problem = null
+        scanChoices = emptyList()
+        val saved = withContext(Dispatchers.IO) {
+            catalog?.read()?.items.orEmpty().filter { it.barcode == code }
+        }
+        if (saved.isNotEmpty()) {
+            showMatches(saved)
+            return
+        }
+        if (offlineCursor != null) {
+            offlineScan = code
+            return
+        }
+        val client = session.client() ?: return
         try {
             val result = withContext(Dispatchers.IO) { client.barcode(code) }
-            when (result.items.size) {
-                0 -> notFound = result.barcode
-                1 -> onOpen(result.items[0].id)
-                else -> { items = result.items; pages = 1 }
-            }
+            if (result.items.isEmpty()) onAddBarcode(result.barcode) else showMatches(result.items)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiClient.SignedOut) {
             session.signedOutByServer(e.message ?: "That session has ended.")
             onSignedOut()
         } catch (e: Exception) {
-            problem = e.message ?: "That did not work."
+            if (e is ApiClient.Failure && e.code == 0) offlineScan = code
+            else problem = e.message ?: "Could not look up the barcode."
         }
     }
 
-    // The section, and the library chosen above. Not `search`: typing would then
-    // fire a request per keystroke.
-    LaunchedEffect(domain, libraryId, refreshKey) { page = 1; fetch(replacing = true) }
-
-    // Only when there is a search to rescope. Flipping it with an empty box
-    // would refetch the same section list twice.
-    LaunchedEffect(everywhere) {
-        if (search.isNotBlank()) { page = 1; fetch(replacing = true) }
+    LaunchedEffect(domain, libraryId, refreshKey, everywhere, wishlist, sold, sort, platform, catalog) {
+        if (scannedCode == null) fetch(replacing = true)
     }
-
-    // The whole list changes meaning, so this reloads whether or not there is a
-    // search - unlike the scope toggle, which only matters with a term.
-    LaunchedEffect(wishlist, sold) { page = 1; fetch(replacing = true) }
-    LaunchedEffect(sort) { page = 1; fetch(replacing = true) }
-    LaunchedEffect(platform) { page = 1; fetch(replacing = true) }
 
     // The machines this section has, for the filter. Scoped to the section and
     // the library, so the Video tab is not offered the Amiga.
@@ -223,11 +267,21 @@ fun BrowseScreen(
     // that draws the menu does not.
     LaunchedEffect(domain, libraryId) {
         val client = session.client() ?: return@LaunchedEffect
-        onPlatformsLoaded(runCatching {
+        onPlatformsLoaded(try {
             // Only what this section actually holds. A filter offering a machine
             // with nothing on it is a filter that empties the page.
             withContext(Dispatchers.IO) { client.platforms(domain, libraryId, nonEmpty = true) }
-        }.getOrDefault(emptyList()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is ApiClient.Failure && e.code == 0) withContext(Dispatchers.IO) {
+                val snapshot = catalog?.read()
+                val ids = snapshot?.items.orEmpty().filter {
+                    it.domain == domain.slug && (libraryId == null || it.library?.id == libraryId)
+                }.mapNotNull { it.platform?.id }.toSet()
+                snapshot?.platforms.orEmpty().filter { it.id in ids }
+            } else emptyList()
+        })
     }
 
     // A scan arrives as a value rather than an event, so this consumes it and
@@ -296,13 +350,39 @@ fun BrowseScreen(
         // The code, because the next thing somebody does is check they scanned
         // the right box - and a scanner that says only "no" gives them nothing
         // to check against.
-        notFound?.let { code ->
+        if (scanChoices.isNotEmpty()) {
             AlertDialog(
-                onDismissRequest = { notFound = null },
-                confirmButton = { TextButton(onClick = { notFound = null }) { Text("OK") } },
-                title = { Text("Not on this shelf") },
-                text = { Text("Nothing here has the barcode $code.") },
+                onDismissRequest = { scanChoices = emptyList() },
+                title = { Text("Choose a copy") },
+                text = {
+                    LazyColumn {
+                        items(scanChoices, key = { it.id }) { item ->
+                            ItemRow(item, showsDomain = true, offline = offlineCursor != null) { onOpenScan(item.id) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { scanChoices = emptyList(); onScanNext() }) { Text("Scan next") }
+                },
+                dismissButton = { TextButton(onClick = { scanChoices = emptyList() }) { Text("Close") } },
             )
+        }
+
+        offlineScan?.let { code ->
+            AlertDialog(
+                onDismissRequest = { offlineScan = null },
+                title = { Text("Couldn’t check the server") },
+                text = { Text("No saved entry matches $code. You can start a draft for this barcode.") },
+                confirmButton = { TextButton(onClick = { offlineScan = null; onAddBarcode(code) }) { Text("Start draft") } },
+                dismissButton = { TextButton(onClick = { offlineScan = null }) { Text("Cancel") } },
+            )
+        }
+
+        offlineCursor?.let { cursor ->
+            Text("Offline catalogue · Last synced ${cursor.replace('T', ' ').removeSuffix("Z")} UTC",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { reload(reconnect = true) }) { Text("Reconnect") }
         }
 
         problem?.let {
@@ -363,7 +443,7 @@ fun BrowseScreen(
 
         LazyColumn(Modifier.weight(1f)) {
             items(items, key = { it.id }) { item ->
-                ItemRow(item, showsDomain = search.isNotBlank() && everywhere) { onOpen(item.id) }
+                ItemRow(item, showsDomain = search.isNotBlank() && everywhere, offline = offlineCursor != null) { onOpen(item.id) }
                 // Inset to where the text starts, as on iOS. A rule under the
                 // artwork as well makes the covers look like cells in a table.
                 HorizontalDivider(Modifier.padding(start = 78.dp))
@@ -371,7 +451,7 @@ fun BrowseScreen(
             if (page < pages) {
                 item {
                     TextButton(
-                        onClick = { scope.launch { page += 1; fetch(replacing = false) } },
+                        onClick = { scope.launch { fetch(replacing = false) } },
                         enabled = !loading,
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                     ) {
@@ -434,7 +514,7 @@ private fun SearchField(
 }
 
 @Composable
-private fun ItemRow(item: Item, showsDomain: Boolean = false, onClick: () -> Unit) {
+private fun ItemRow(item: Item, showsDomain: Boolean = false, offline: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -442,7 +522,7 @@ private fun ItemRow(item: Item, showsDomain: Boolean = false, onClick: () -> Uni
             .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverThumb(item.cover)
+        CoverThumb(item.cover, offline = offline)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.titleMedium)
@@ -480,7 +560,7 @@ private fun ItemRow(item: Item, showsDomain: Boolean = false, onClick: () -> Uni
  * words here.
  */
 @Composable
-fun CoverThumb(cover: Cover?, size: Dp = 46.dp) {
+fun CoverThumb(cover: Cover?, size: Dp = 46.dp, offline: Boolean = false) {
     val shape = RoundedCornerShape(8.dp)
     // Which way round the page is. Read from the scheme rather than passed in,
     // so a row does not need to know about flavours to draw a cover correctly.
@@ -496,8 +576,13 @@ fun CoverThumb(cover: Cover?, size: Dp = 46.dp) {
             )
     ) {
         cover?.thumb?.let { url ->
+            val context = LocalContext.current
+            val model = remember(context, url, offline) {
+                if (offline) ImageRequest.Builder(context).data(url)
+                    .networkCachePolicy(CachePolicy.DISABLED).build() else url
+            }
             AsyncImage(
-                model = url,
+                model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

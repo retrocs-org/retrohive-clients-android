@@ -68,6 +68,7 @@ AVD ?=
 # Not 9.x: AGP 8.7 does not run on Gradle 9, whatever the system Gradle happens
 # to be - which is why the wrapper exists rather than calling `gradle` directly.
 GRADLE_VERSION := 8.9
+GRADLE_SHA256 := d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab
 
 # Java 17, found rather than assumed.
 #
@@ -130,7 +131,7 @@ ifneq ($(strip $(JAVA_17)),)
 export JAVA_HOME := $(JAVA_17)
 endif
 
-.PHONY: help java sdk wrapper compile build device apk serve test run install devices emulators dns-check dns-off hosts avd avd-delete avd-recreate pair connect clean
+.PHONY: help java sdk wrapper compile build device apk serve test run install devices emulators dns-check dns-off hosts avd avd-delete avd-recreate pair connect clean bundle signing
 
 ## What each of these is for
 help:
@@ -158,6 +159,9 @@ help:
 	@echo "    make devices             what adb can see"
 	@echo "    make pair ADDR=ip:port   wifi, from the pairing dialogue"
 	@echo "    make connect ADDR=ip:port  wifi, from the Wireless debugging screen"
+	@echo
+	@echo "  Play"
+	@echo "    make bundle              a release-signed AAB for the Play Console (see BUILD.md)"
 	@echo
 	@echo "  Both"
 	@echo "    make wrapper             write gradlew, if it is missing"
@@ -200,7 +204,7 @@ help:
 ## worth reading is when they are the answer.
 wrapper:
 	@props=$(ROOT)/gradle/wrapper/gradle-wrapper.properties; \
-	if [ -x "$(GRADLEW)" ] && grep -q "gradle-$(GRADLE_VERSION)-" "$$props" 2>/dev/null; then \
+	if [ -x "$(GRADLEW)" ] && grep -Fqx "distributionSha256Sum=$(GRADLE_SHA256)" "$$props" && grep -q "gradle-$(GRADLE_VERSION)-" "$$props" 2>/dev/null; then \
 	    echo "  gradlew is already here, pinned to $(GRADLE_VERSION)"; \
 	elif command -v gradle >/dev/null 2>&1; then \
 	    if [ -x "$(GRADLEW)" ]; then \
@@ -209,10 +213,10 @@ wrapper:
 	    rm -rf $(ROOT)/build $(ROOT)/app/build $(ROOT)/.gradle; \
 	    if [ -d "$(ROOT)/BUILD" ]; then rm -rf "$(ROOT)/BUILD"; fi; \
 	    echo "  writing the wrapper with the system Gradle ($$(gradle --version 2>/dev/null | sed -n 's/^Gradle //p' | head -1))"; \
-	    (cd $(ROOT) && gradle wrapper --gradle-version $(GRADLE_VERSION) >/dev/null 2>&1); \
-	    if [ ! -f "$(GRADLEW)" ] || ! grep -q "gradle-$(GRADLE_VERSION)-" "$$props" 2>/dev/null; then \
+	    (cd $(ROOT) && gradle wrapper --gradle-version $(GRADLE_VERSION) --gradle-distribution-sha256-sum $(GRADLE_SHA256) >/dev/null 2>&1); \
+	    if [ ! -f "$(GRADLEW)" ] || ! grep -Fqx "distributionSha256Sum=$(GRADLE_SHA256)" "$$props" || ! grep -q "gradle-$(GRADLE_VERSION)-" "$$props" 2>/dev/null; then \
 	        echo "  the wrapper was not written. What the system Gradle said:" >&2; \
-	        (cd $(ROOT) && gradle wrapper --gradle-version $(GRADLE_VERSION) 2>&1 | tail -20) >&2; \
+	        (cd $(ROOT) && gradle wrapper --gradle-version $(GRADLE_VERSION) --gradle-distribution-sha256-sum $(GRADLE_SHA256) 2>&1 | tail -20) >&2; \
 	        exit 1; \
 	    fi; \
 	    chmod +x $(GRADLEW); \
@@ -580,3 +584,38 @@ clean:
 	@# filesystem, not the build number. Removed by name so a tree that has one
 	@# recovers; the number lives in BUILDNUMBER and is never touched here.
 	@if [ -d "$(ROOT)/BUILD" ]; then rm -rf "$(ROOT)/BUILD"; echo "  removed a stray BUILD directory"; fi
+
+## A release-signed bundle for the Play Console
+##
+## Signed with the upload key named in a properties file outside the repository
+## (app/build.gradle.kts says which keys it holds). Play re-signs for devices
+## with its own app signing key; this one only proves the upload is yours.
+##
+## The AAB is copied to dist/android with the version and build number in its
+## name. versionCode comes from BUILDNUMBER and Play refuses one it has seen, so
+## `make bump-build` first.
+SIGNING ?= $(or $(RETROHIVE_SIGNING),$(HOME)/.retrohive/android-signing.properties)
+VERSION_NAME := $(shell cat $(ROOT)/VERSION 2>/dev/null)
+BUILD_NO     := $(shell cat $(ROOT)/BUILDNUMBER 2>/dev/null)
+
+signing:
+	@test -f "$(SIGNING)" || { \
+	    echo "  No signing file at $(SIGNING)." >&2; \
+	    echo "  Make an upload key once, outside this repository:" >&2; \
+	    echo "    mkdir -p ~/.retrohive && keytool -genkeypair -v -keystore ~/.retrohive/upload.jks \\" >&2; \
+	    echo "        -alias upload -keyalg RSA -keysize 4096 -validity 10000" >&2; \
+	    echo "  then write $(SIGNING) with storeFile, storePassword, keyAlias, keyPassword." >&2; \
+	    exit 1; }
+	@for k in storeFile storePassword keyAlias keyPassword; do \
+	    grep -q "^$$k=" "$(SIGNING)" || { echo "  $(SIGNING) has no $$k=" >&2; exit 1; }; \
+	done
+
+bundle: java sdk wrapper signing
+	cd $(ROOT) && RETROHIVE_SIGNING="$(SIGNING)" ./gradlew bundleRelease
+	@mkdir -p $(ROOT)/dist/android
+	@out=$(ROOT)/dist/android/retrohive-$(VERSION_NAME)-$(BUILD_NO).aab; \
+	cp $(ROOT)/app/build/outputs/bundle/release/app-release.aab "$$out"; \
+	echo; echo "  $$out"; \
+	echo "  Upload it in the Play Console under Test and release."
+
+include tools/release.mk

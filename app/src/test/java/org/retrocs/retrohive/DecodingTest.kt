@@ -200,11 +200,10 @@ class DecodingTest {
             "retrohive.example" to "https://retrohive.example/api/v1",
             "https://retrohive.example" to "https://retrohive.example/api/v1",
             "https://retrohive.example/" to "https://retrohive.example/api/v1",
-            // Refused now, and deliberately: Android blocks cleartext, so a
-            // plain-http address that this accepted failed at the request with a
-            // message that said nothing about why.
             "http://192.168.1.10:8080" to null,
             "http://retrohive.example" to null,
+            "http://10.0.2.2:8080" to null,
+            "https://retrohive.example?name=value" to null,
             // Somebody who pasted the API address rather than the instance one.
             "https://retrohive.example/api/v1" to "https://retrohive.example/api/v1",
             "  retrohive.example  " to "https://retrohive.example/api/v1",
@@ -212,8 +211,18 @@ class DecodingTest {
             "   " to null,
         )
         for ((typed, expected) in cases) {
-            assertEquals("for input \"$typed\"", expected, ApiClient.apiRoot(typed))
+            assertEquals("for input \"$typed\"", expected, ApiClient.apiRoot(typed, allowEmulatorHttp = false))
         }
+    }
+
+    @Test
+    fun `debug HTTP is limited to the emulator host`() {
+        assertEquals(
+            "http://10.0.2.2:8080/api/v1",
+            ApiClient.apiRoot("http://10.0.2.2:8080", allowEmulatorHttp = true),
+        )
+        assertEquals(null, ApiClient.apiRoot("http://10.0.2.2.example", allowEmulatorHttp = true))
+        assertEquals(null, ApiClient.apiRoot("http://10.0.2.2@example.com", allowEmulatorHttp = true))
     }
 
     /**

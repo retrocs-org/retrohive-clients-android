@@ -14,6 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.retrocs.retrohive.BuildConfig
 import org.retrocs.retrohive.data.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -59,26 +60,19 @@ class ApiClient(
          * Null when it cannot be a host at all, which the sign-in screen shows
          * rather than sending a request that will certainly fail.
          */
-        fun apiRoot(typed: String): String? {
-            var s = typed.trim()
-            if (s.isEmpty()) return null
-            // `http://` typed on purpose is refused here rather than at connect
-            // time. Android blocks cleartext by default just as iOS does, and
-            // what somebody saw was a generic failure - the least helpful
-            // message available to a self-hoster whose instance is plainly
-            // answering. Refused rather than quietly upgraded: an instance that
-            // only serves http would then fail at the next step with a
-            // certificate error and no better explanation.
-            if (s.startsWith("http://", true)) {
+        fun apiRoot(typed: String, allowEmulatorHttp: Boolean = BuildConfig.DEBUG): String? {
+            val address = typed.trim()
+            if (address.isEmpty()) return null
+            val url = (if ("://" in address) address else "https://$address")
+                .toHttpUrlOrNull() ?: return null
+            if (url.scheme == "http" && !(allowEmulatorHttp && url.host == "10.0.2.2")) {
                 return null
             }
-            if (!s.startsWith("https://", true)) {
-                s = "https://$s"
-            }
-            s = s.trimEnd('/')
-            if (s.endsWith("/api/v1")) s = s.removeSuffix("/api/v1")
-            val url = "$s/api/v1"
-            return if (url.toHttpUrlOrNull() != null) url else null
+            if (url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                url.query != null || url.fragment != null
+            ) return null
+            val path = url.encodedPath.trimEnd('/').removeSuffix("/api/v1")
+            return url.newBuilder().encodedPath("$path/api/v1").build().toString()
         }
 
         /** Username and password, in exchange for a token. */
@@ -348,6 +342,23 @@ class ApiClient(
         }
         val envelope = json.decodeFromString(ItemList.serializer(), get("items", query))
         return envelope.data to (envelope.meta?.pages ?: 1)
+    }
+
+    internal suspend fun catalogUpdate(since: String?): CatalogUpdate =
+        json.decodeFromString(
+            Envelope.serializer(CatalogUpdate.serializer()),
+            get("sync", since?.let { mapOf("since" to it) }.orEmpty()),
+        ).data
+
+    suspend fun barcodeTitle(code: String): String? {
+        if (!code.matches(Regex("[0-9]{8,14}"))) return null
+        val response = get("metadata/search", mapOf("q" to "barcode:$code", "kind" to "details"))
+        val rows = json.parseToJsonElement(response).jsonObject["data"]?.jsonArray.orEmpty()
+        return rows.mapNotNull { entry ->
+            val candidate = entry.jsonObject
+            val barcode = candidate["barcode"]?.jsonPrimitive?.contentOrNull
+            if (barcode == code) candidate["title"]?.jsonPrimitive?.contentOrNull else null
+        }.distinct().singleOrNull()
     }
 
     suspend fun locations(libraryId: Int?): List<Place> =
@@ -1011,21 +1022,25 @@ class ApiClient(
         kind: ImageKind,
         caption: String,
     ): List<ItemImage> {
-        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("kind", kind.slug)
-            // Personal, always. This app photographs somebody's copy rather than
-            // the publisher's artwork, and claiming otherwise misrepresents the
-            // picture in the one direction that matters.
-            .addFormDataPart("provenance", "personal")
-        if (caption.isNotBlank()) form.addFormDataPart("caption", caption.trim())
-        form.addFormDataPart(
-            "file", filename,
-            bytes.toRequestBody("image/jpeg".toMediaType(), 0, bytes.size)
-        )
-
+        val body = if (caption.isNotBlank()) {
+            // The engine reads captions from the JSON upload representation.
+            buildJsonObject {
+                put("file_base64", JsonPrimitive(android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)))
+                put("filename", JsonPrimitive(filename))
+                put("kind", JsonPrimitive(kind.slug))
+                put("provenance", JsonPrimitive("personal"))
+                put("caption", JsonPrimitive(caption.trim()))
+            }.toString().toRequestBody("application/json".toMediaType())
+        } else {
+            MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("kind", kind.slug)
+                .addFormDataPart("provenance", "personal")
+                .addFormDataPart("file", filename, bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+        }
         val url = ("$root/items/$itemId/images").toHttpUrlOrNull()
             ?: throw Failure("That does not look like a web address.")
-        val builder = Request.Builder().url(url).post(form.build())
+        val builder = Request.Builder().url(url).post(body)
             .header("Accept", "application/json")
         token?.let { builder.header("Authorization", "Bearer $it") }
         // Longer than the twenty seconds everything else gets: megabytes over
@@ -1064,16 +1079,27 @@ class ApiClient(
      * Scoped by the server to what the account may read, so a code somebody else
      * catalogued is simply not found rather than half-visible.
      *
-     * The code is percent-encoded because it goes in the path: the engine's route
-     * matches letters, digits, dot, dash and underscore, so anything else is a
-     * 404 rather than a lookup.
+     * Internal inventory codes can include characters outside the dedicated
+     * barcode route. The item list supports the same exact match as a filter.
      */
     suspend fun barcode(code: String): BarcodeResult {
-        val escaped = java.net.URLEncoder.encode(code.trim(), "UTF-8")
-        return json.decodeFromString(
-            Envelope.serializer(BarcodeResult.serializer()),
-            get("barcode/$escaped")
-        ).data
+        val trimmed = code.trim()
+        if (trimmed.matches(Regex("[A-Za-z0-9._-]+")) && trimmed !in setOf(".", "..")) {
+            return json.decodeFromString(
+                Envelope.serializer(BarcodeResult.serializer()),
+                get("barcode/$trimmed"),
+            ).data
+        }
+        val matches = mutableListOf<Item>()
+        var page = 1
+        do {
+            val result = json.decodeFromString(ItemList.serializer(), get("items", mapOf(
+                "barcode" to trimmed, "status" to "all", "per_page" to "200", "page" to page.toString(),
+            )))
+            matches += result.data
+            page++
+        } while (page <= (result.meta?.pages ?: 1))
+        return BarcodeResult(trimmed, found = matches.isNotEmpty(), items = matches)
     }
 
     /**

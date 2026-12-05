@@ -55,21 +55,51 @@ fun NewItemScreen(
      * added. `createItem()` answers with the whole entry; throwing it away and
      * then asking again would be a second request for something already in hand.
      */
-    onCreated: (Item) -> Unit,
+    onCreated: (Item, Boolean) -> Unit,
     onCancel: () -> Unit,
     onSignedOut: () -> Unit = {},
+    initialBarcode: String? = null,
     scannedCode: String? = null,
     onScanRequested: () -> Unit = {},
     onScanHandled: () -> Unit = {},
 ) {
-    var title by remember { mutableStateOf("") }
-    var barcode by remember { mutableStateOf("") }
-    var platform by remember { mutableStateOf<Platform?>(null) }
-    var category by remember { mutableStateOf<Category?>(null) }
-    var condition by remember { mutableStateOf(Condition.UNKNOWN) }
-    var status by remember { mutableStateOf(initialStatus) }
-    var locationId by remember { mutableStateOf<Int?>(null) }
-    var notes by remember { mutableStateOf("") }
+    val draft = remember(session.localKey, domain, libraryId, initialBarcode) {
+        session.draft("new:${domain.slug}:$libraryId:${initialBarcode.orEmpty()}")
+    }
+    val restored = remember(draft) { draft?.read().orEmpty() }
+    var title by remember(draft) { mutableStateOf(restored["title"].orEmpty()) }
+    var barcode by remember(draft) { mutableStateOf(restored["barcode"] ?: initialBarcode.orEmpty()) }
+    var platform by remember(draft) { mutableStateOf(restored["platform"]?.let {
+        runCatching { ApiClient.json.decodeFromString(Platform.serializer(), it) }.getOrNull()
+    }) }
+    var category by remember(draft) { mutableStateOf(restored["category"]?.let {
+        runCatching { ApiClient.json.decodeFromString(Category.serializer(), it) }.getOrNull()
+    }) }
+    var condition by remember(draft) { mutableStateOf(Condition.from(restored["condition"])) }
+    var status by remember(draft) { mutableStateOf(restored["status"]?.let(Status::from) ?: initialStatus) }
+    var locationId by remember(draft) { mutableStateOf(restored["location"]?.toIntOrNull()) }
+    var notes by remember(draft) { mutableStateOf(restored["notes"].orEmpty()) }
+    var lookupCode by remember(draft) { mutableStateOf(initialBarcode?.takeIf { it == barcode && title.isBlank() }) }
+    var lookingUp by remember { mutableStateOf(false) }
+    var completed by remember(draft) { mutableStateOf(false) }
+    var discardDraft by remember { mutableStateOf(false) }
+    var chosePlatform by remember(draft) { mutableStateOf(restored["platform"] != null) }
+
+    if (draft != null && !completed) {
+        val fields = buildMap {
+            if (title.isNotEmpty()) put("title", title)
+            if (barcode != initialBarcode.orEmpty() || initialBarcode != null) put("barcode", barcode)
+            if (condition != Condition.UNKNOWN) put("condition", condition.slug)
+            put("status", status.slug)
+            if (notes.isNotEmpty()) put("notes", notes)
+            locationId?.let { put("location", it.toString()) }
+            category?.let { put("category", ApiClient.json.encodeToString(Category.serializer(), it)) }
+            if (chosePlatform || keys.any { it != "status" }) {
+                platform?.let { put("platform", ApiClient.json.encodeToString(Platform.serializer(), it)) }
+            }
+        }
+        SideEffect { draft.write(if (fields.keys == setOf("status") && status == initialStatus) emptyMap() else fields) }
+    }
 
     var platforms by remember { mutableStateOf<List<Platform>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
@@ -94,7 +124,7 @@ fun NewItemScreen(
         // One machine means no choice to make. Chosen for somebody rather than
         // asked: a shelf of Amiga software has one platform, and a picker with
         // one row is a question with one answer.
-        if (platforms.size == 1) platform = platforms[0]
+        if (platform == null && platforms.size == 1) platform = platforms[0]
         categoryBranches = runCatching {
             withContext(Dispatchers.IO) { client.categoryBranches(domain, libraryId) }
         }.getOrDefault(emptyList())
@@ -111,8 +141,31 @@ fun NewItemScreen(
     // says so - otherwise returning to this form would refill the box after
     // somebody had cleared it.
     LaunchedEffect(scannedCode) {
-        val code = scannedCode
-        if (code != null) { barcode = code; onScanHandled() }
+        if (scannedCode != null) {
+            barcode = scannedCode
+            lookupCode = scannedCode
+            onScanHandled()
+        }
+    }
+
+    LaunchedEffect(lookupCode) {
+        val code = lookupCode ?: return@LaunchedEffect
+        val client = session.client() ?: return@LaunchedEffect
+        if (title.isNotBlank()) return@LaunchedEffect
+        lookingUp = true
+        try {
+            val suggestion = withContext(Dispatchers.IO) { client.barcodeTitle(code) }
+            if (barcode == code && title.isBlank() && suggestion != null) title = suggestion
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiClient.SignedOut) {
+            session.signedOutByServer(e.message ?: "That session has ended.")
+            onSignedOut()
+        } catch (_: Exception) {
+            // The barcode stays in the form for manual entry.
+        } finally {
+            lookingUp = false
+        }
     }
 
     /**
@@ -125,16 +178,10 @@ fun NewItemScreen(
      */
     val branches = platform?.let { p -> categories.filter { it.platformId == p.id } } ?: emptyList()
 
-    // A different machine means different branches, so a category chosen under
-    // the old one has to go - left in place it would be filed against a platform
-    // it does not belong to, which the engine refuses at save time with an error
-    // about a field the form no longer shows.
-    LaunchedEffect(platform) { category = null }
-
     val canSave = !saving && title.isNotBlank() &&
         platform != null && category != null && libraryId != null
 
-    fun save() {
+    fun save(scanNext: Boolean = false) {
         val branch = category ?: return
         // From the picker rather than from the branch. They agree - the branches
         // offered are the ones on this machine - but the picker is what somebody
@@ -161,7 +208,9 @@ fun NewItemScreen(
         scope.launch {
             try {
                 val made = withContext(Dispatchers.IO) { client.createItem(body) }
-                onCreated(made)
+                completed = true
+                draft?.write(emptyMap())
+                onCreated(made, scanNext)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiClient.SignedOut) {
@@ -174,12 +223,30 @@ fun NewItemScreen(
         }
     }
 
+    if (discardDraft) {
+        AlertDialog(
+            onDismissRequest = { discardDraft = false },
+            title = { Text("Discard this draft?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    completed = true
+                    draft?.write(emptyMap())
+                    onCancel()
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { discardDraft = false }) { Text("Keep editing") } },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("New ${domain.title.lowercase()}") },
-                navigationIcon = { TextButton(onClick = onCancel) { Text("Cancel") } },
+                navigationIcon = { TextButton(onClick = onCancel, enabled = !saving) { Text("Back") } },
                 actions = {
+                    if (initialBarcode != null && canSave) {
+                        TextButton(onClick = { save(scanNext = true) }) { Text("Add & scan next") }
+                    }
                     TextButton(onClick = { save() }, enabled = canSave) {
                         Text(if (saving) "Adding…" else "Add")
                     }
@@ -242,7 +309,12 @@ fun NewItemScreen(
                         platforms.forEach { p ->
                             DropdownMenuItem(
                                 text = { Text(p.name) },
-                                onClick = { platform = p; platformOpen = false },
+                                onClick = {
+                                    if (platform?.id != p.id) category = null
+                                    platform = p
+                                    chosePlatform = true
+                                    platformOpen = false
+                                },
                             )
                         }
                     }
@@ -370,6 +442,11 @@ fun NewItemScreen(
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            if (draft != null) {
+                TextButton(onClick = { discardDraft = true }, enabled = !saving) { Text("Discard draft") }
+            }
+            if (lookingUp) Text("Looking up the barcode…", style = MaterialTheme.typography.bodySmall)
 
             problem?.let {
                 Spacer(Modifier.height(12.dp))

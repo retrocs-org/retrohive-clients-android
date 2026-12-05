@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `make bundle`: a release-signed AAB for the Play Console
+- Release tooling: `make release`, with the debug APK, and verified GitHub publishing
+
 ## 1.0.0
 
 - Software, hardware, video and audio tabs

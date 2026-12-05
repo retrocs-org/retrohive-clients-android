@@ -11,10 +11,8 @@ and an entry's detail, editing and creation, the barcode scanner, photographs wi
 chain, metadata lookup, the value history, notifications, tokens, appearance. Not "browse only"
 for a long time now; that line was written when it was.
 
-**It has still never been run on a device or an emulator here**, and several recent rounds were
-written on a machine with no JDK 17 and no SDK, so `make test` could not start. Its publish check
-is fatal by design for exactly that reason: it refuses rather than pushing something nobody has
-built.
+Run `make test` for the JVM tests. With an emulator running, use
+`./gradlew connectedDebugAndroidTest` to check the debug build’s network policy.
 
 ## How it talks to the server
 
@@ -33,12 +31,25 @@ sequenceDiagram
     S-->>App: {"data": [...]}
 ```
 
-No local database or sync engine — every screen reads the network directly. The iOS client works
-the same way: it had a local store once, its README described one for a while after it was
-removed, and the two apps are now equally useless with no signal.
+## Offline catalogue and drafts
 
-The engine serves `GET /api/v1/sync` with a cursor, so the difficult half exists. Neither client
-uses it.
+Open the catalogue while online to save an account-specific copy on this device.
+Use the account menu’s **Download for offline use** to sync on demand and
+optionally cache cover thumbnails. If the server can’t be
+reached, you can browse, search, and open saved entries while offline. The
+offline banner shows the last sync time. Some photos and related information
+still need a connection.
+
+Scanning checks the saved catalogue first. A match opens immediately or
+lets you choose between copies. Use **Scan next** to return to the scanner
+with the same library and section selected.
+An unknown code opens the new-item form with the barcode filled in. If the
+instance returns one exact barcode match from metadata search, the form can
+also fill in the title.
+
+Open **Pending work** from the account menu to resume item drafts or retry
+failed photos. Drafts and picked photos stay on the device until saved,
+uploaded, or discarded.
 
 ## Building it
 
@@ -56,3 +67,7 @@ RetroHive is free software and stays that way. If it saves you an afternoon of
 spreadsheet work, it keeps the coffee going:
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/R7P325M7NE)
+
+## Releasing
+
+See [RELEASING.md](RELEASING.md).

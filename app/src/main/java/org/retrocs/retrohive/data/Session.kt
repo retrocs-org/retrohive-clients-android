@@ -17,7 +17,58 @@ import org.retrocs.retrohive.net.ApiClient
  * The address goes in ordinary preferences, which is the right weight for it.
  * The token goes in the encrypted store, which is the only right place for it.
  */
-class Session(context: Context) {
+class Session(private val context: Context) {
+    private val catalogs = mutableMapOf<String, LocalCatalog>()
+
+    internal val localKey: String?
+        get() {
+            if (!isSignedIn) return null
+            val server = servers.firstOrNull { it.id == currentServerId } ?: return null
+            val account = server.accountId?.toString() ?: return null
+            return java.util.UUID.nameUUIDFromBytes("$root#$account".encodeToByteArray()).toString()
+        }
+
+    internal fun catalog(): LocalCatalog? = localKey?.let { key ->
+        catalogs.getOrPut(key) { LocalCatalog(java.io.File(context.filesDir, "retrohive-local/$key")) }
+    }
+
+    private fun localDirectory() = localKey?.let { java.io.File(context.filesDir, "retrohive-local/$it") }
+
+    internal fun pendingPhoto(itemId: Int): java.io.File? =
+        localDirectory()?.let { java.io.File(it, "photo-$itemId") }
+
+    private fun draftPreferences() = localKey?.let { scope ->
+        context.getSharedPreferences("retrohive-drafts-$scope", Context.MODE_PRIVATE)
+    }
+
+    internal fun draft(key: String) = draftPreferences()?.let { LocalDraft(it, key) }
+
+    internal fun pendingWork(): List<PendingWork> {
+        val prefs = draftPreferences() ?: return emptyList()
+        val drafts = prefs.all.keys.sorted().mapNotNull { key ->
+            val fields = LocalDraft(prefs, key).read()
+            if (fields.isEmpty()) return@mapNotNull null
+            val parts = key.split(':', limit = 4)
+            when (parts.first()) {
+                "new" -> {
+                    val domain = Domain.entries.firstOrNull { it.slug == parts.getOrNull(1) }
+                        ?: return@mapNotNull null
+                    PendingWork.NewItem(domain, parts.getOrNull(2)?.toIntOrNull(),
+                        parts.getOrNull(3)?.takeIf(String::isNotEmpty), fields["title"])
+                }
+                "edit" -> parts.getOrNull(1)?.toIntOrNull()?.let { PendingWork.Edit(it, fields["title"]) }
+                else -> null
+            }
+        }
+        // The file is the source of truth even if the process stopped as the picker returned.
+        val photos = localDirectory()?.listFiles().orEmpty().mapNotNull { file ->
+            if (!file.name.startsWith("photo-") || !file.isFile) return@mapNotNull null
+            val id = file.name.removePrefix("photo-").toIntOrNull() ?: return@mapNotNull null
+            PendingWork.Photo(id, LocalDraft(prefs, "photo:$id").read()["failed"] == "true")
+        }.sortedBy { it.itemId }
+        return drafts + photos
+    }
+
     private val prefs = context.getSharedPreferences("retrohive", Context.MODE_PRIVATE)
     private val tokens = TokenStore(context)
 
@@ -82,6 +133,7 @@ class Session(context: Context) {
         val address: String,
         val accountName: String? = null,
         val isCurrent: Boolean = false,
+        val accountId: Int? = null,
     ) {
         /** What to show in a menu: the host, without the scheme somebody typed. */
         val label: String
@@ -130,12 +182,12 @@ class Session(context: Context) {
      * the same server would be two entries that look identical and behave
      * differently.
      */
-    fun signIn(address: String, token: String, accountName: String) {
+    fun signIn(address: String, token: String, accountName: String, accountId: Int) {
         val existing = servers.firstOrNull { it.address == address }
         val id = existing?.id ?: java.util.UUID.randomUUID().toString()
         tokens.store(id, token)
 
-        val entry = Server(id, address, accountName, true)
+        val entry = Server(id, address, accountName, true, accountId)
         servers = servers.map { it.copy(isCurrent = false) }
             .filterNot { it.id == id } + entry
         currentServerId = id
@@ -178,6 +230,12 @@ class Session(context: Context) {
         accountName = server.accountName
         token = stored
         endedReason = null
+    }
+
+    internal fun rememberAccount(serverId: String?, accountId: Int) {
+        if (serverId == null || serverId != currentServerId || localKey != null) return
+        servers = servers.map { if (it.id == serverId) it.copy(accountId = accountId) else it }
+        writeServers(servers)
     }
 
     /** Remove an instance, and its token with it. */

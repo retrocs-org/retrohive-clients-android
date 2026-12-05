@@ -47,8 +47,8 @@ fun SignInScreen(session: Session, onSignedIn: () -> Unit) {
             // the scheme is the problem, and Android will not make the request
             // at all - so this is the only chance to say why.
             problem = if (address.trim().startsWith("http://", true)) {
-                "This app can only reach an instance over https. " +
-                    "Ask whoever runs it for the https address."
+                "Use an HTTPS address for this instance. " +
+                    "Ask whoever runs it for the HTTPS address."
             } else {
                 "That does not look like a web address."
             }
@@ -62,7 +62,7 @@ fun SignInScreen(session: Session, onSignedIn: () -> Unit) {
                 val answer = withContext(Dispatchers.IO) {
                     ApiClient.signIn(root, username.trim(), password, device)
                 }
-                session.signIn(address, answer.token, answer.user.name)
+                session.signIn(address, answer.token, answer.user.name, answer.user.id)
                 // Only after it is stored. Clearing the field first and then
                 // failing to store leaves somebody at an empty form with no idea
                 // whether it worked.

@@ -7,26 +7,11 @@ Android Gradle Plugin is 8.7.3, which is the first version that compiles against
 SDK 35 - and 35 is what Google Play requires any upload to target. Each step is
 forced by the one before it.
 
-**The wrapper itself is not fully committed yet.** `gradle-wrapper.properties` is
-here, which is what chooses the version, but `gradlew`, `gradlew.bat` and
-`gradle/wrapper/gradle-wrapper.jar` are not - so a fresh clone has no `./gradlew`
-to run. Studio generates them on open, which is why this went unnoticed; it also
-means the Gradle version was whatever each machine happened to produce, and that
-is exactly how a build failed with "Minimum supported Gradle version is 8.9.
-Current version is 8.7".
-
-`make wrapper` writes them, using the system Gradle - `brew install gradle` if
-there is not one. It re-pins to the version in the Makefile every run, so that
-number is the one that decides, and editing the properties file by hand is
-undone on the next build:
-
-```bash
-make wrapper
-git add gradlew gradlew.bat gradle/wrapper
-```
-
-`.gitignore` already says the wrapper jar is deliberately not ignored - that was
-the intention, and this is the part of it that was never carried out.
+The wrapper is committed - `gradlew`, `gradlew.bat` and
+`gradle/wrapper/gradle-wrapper.jar` - so a fresh clone builds with exactly that
+version. `make wrapper` rewrites it with the system Gradle if it is ever missing
+or pinned to something else; the Makefile's `GRADLE_VERSION` is the number that
+decides, so editing the properties file by hand is undone on the next build.
 
 1. **Open** this folder. Studio will fetch the Gradle wrapper and the dependencies on first
    sync — a few minutes once.
@@ -162,15 +147,6 @@ adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk
 `adb logcat --pid=$(adb shell pidof -s org.retrocs.retrohive)` shows what the app is saying, which
 is where a crash on a real phone explains itself.
 
-The wrapper is committed, jar included. It used to be ignored on the reasoning that a binary
-does not belong in a source tree — fair until you notice that `gradlew` is committed and will
-not run without it, so what was published was a launcher that failed for everybody who cloned.
-If it is somehow missing, `publish-all.sh` writes one, or:
-
-```
-gradle wrapper --gradle-version 8.7
-```
-
 ## Signing in from the emulator
 
 The emulator has its own network. A public address works as it does in a browser:
@@ -181,35 +157,71 @@ https://retrohive.example
 
 ### Against a server on your own machine
 
-`localhost` in the emulator means the emulator. Two things change:
+Run the debug app with `make run`, then enter `http://10.0.2.2:8080`
+at sign-in for a local RetroHive server listening on port 8080. The Android
+emulator maps `10.0.2.2` to the host machine. Use development credentials and
+test data because this connection uses HTTP. The debug build allows HTTP for
+this address only. The release build requires an HTTPS address.
 
-- **`10.0.2.2`** is the host machine as the emulator sees it: `http://10.0.2.2:8080`
-- Plain HTTP is refused unless you allow it. For development only, add to
-  `app/src/main/res/xml/network_security_config.xml`:
+## Repeatable Android checks
 
-```xml
-<network-security-config>
-  <domain-config cleartextTrafficPermitted="true">
-    <domain includeSubdomains="true">10.0.2.2</domain>
-  </domain-config>
-</network-security-config>
+GitHub Actions runs JVM tests, lint, a debug build, and the Android 34 emulator
+checks. To run locally with a disposable emulator already booted:
+
+```sh
+./gradlew test lintDebug assembleDebug connectedDebugAndroidTest
+python3 tools/android_smoke.py --disposable-emulator
 ```
 
-and point the manifest's `<application>` at it with
-`android:networkSecurityConfig="@xml/network_security_config"`. One domain, not
-`cleartextTrafficPermitted` on the whole app — an app that trusts anything is a decision made
-once and forgotten.
+The smoke script resets the app’s data on the emulator. It uses a loopback
+fixture server and an included launcher image to check sign-in, offline
+download, scan routing, draft resumption, and retry after a failed photo upload.
 
-Nothing is needed for a real Let's Encrypt certificate.
+Before release, run the following on a physical Android phone with a test library:
 
-## What to expect on the first build
+1. Grant camera access. Scan a known printed barcode and verify that the right
+   item opens. Tap **Scan next**, then scan an unknown code and verify the
+   barcode is filled in on the new-item form.
+2. Save an item with **Add & scan next** and confirm the scanner returns to the
+   same library and section. Try a barcode shared by multiple copies.
+3. Download for offline use, enable airplane mode, and reopen the app. Search
+   for an item and scan its barcode from the saved catalogue.
+4. Save an edit draft, pick a photo while offline, and try to upload it. Restart
+   the app, recover both from **Pending work**, reconnect, and finish the upload.
+   Check the caption and photo type on the test instance.
 
-**This has never been compiled.** Most likely to need a nudge:
+## Releases
 
-- Compose Material 3 signatures — `SegmentedButton` and `HorizontalDivider` are recent, and
-  `TopAppBar` is still marked experimental
-- Room's KSP output, if the Kotlin and KSP versions in `build.gradle.kts` drift apart
-- `security-crypto`, which is still an alpha and occasionally renames things
+`make release` runs `compile`, `test` and `build`, then packages the source and
+the debug APK with SHA-256 checksums - see `RELEASING.md`. It is also the
+quickest way to know the whole tree compiles: it stops at the first failure.
 
-None of those are design problems. Send me the errors and I will fix them properly rather than
-guessing.
+## Play Console builds
+
+```sh
+make bump-build      # Play refuses a versionCode it has seen
+make bundle          # dist/android/retrohive-<version>-<build>.aab, release-signed
+```
+
+The upload key lives outside the repository. Make it once:
+
+```sh
+mkdir -p ~/.retrohive
+keytool -genkeypair -v -keystore ~/.retrohive/upload.jks -alias upload \
+    -keyalg RSA -keysize 4096 -validity 10000
+```
+
+and describe it in `~/.retrohive/android-signing.properties` (or set
+`RETROHIVE_SIGNING` to another path):
+
+```properties
+storeFile=/Users/you/.retrohive/upload.jks
+storePassword=...
+keyAlias=upload
+keyPassword=...
+```
+
+With Play App Signing - the default for new apps - Google re-signs for devices
+and this key only proves an upload came from you; a lost one can be reset from
+the Play Console. Back it up anyway. Without the properties file nothing
+changes: debug builds and `make release` never need it.

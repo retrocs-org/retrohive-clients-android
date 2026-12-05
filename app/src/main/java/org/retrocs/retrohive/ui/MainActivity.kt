@@ -1,5 +1,8 @@
 package org.retrocs.retrohive.ui
 
+import android.net.Uri
+import org.retrocs.retrohive.net.ApiClient
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -59,35 +62,37 @@ class MainActivity : ComponentActivity() {
                     // has never heard of.
                     var serverTick by remember { mutableStateOf(0) }
                     if (signedIn) {
-                        Browser(
-                            session,
-                            serverTick = serverTick,
-                            onFlavourChanged = { flavour = Flavour.from(session.flavourSlug) },
-                            onSignOut = {
-                                session.signOut()
-                                // Not necessarily out: signing out of one of
-                                // three lands on another, and the sign-in screen
-                                // would be wrong.
-                                signedIn = session.isSignedIn
-                                serverTick++
-                            },
-                            onUseServer = { server ->
-                                session.use(server)
-                                signedIn = session.isSignedIn
-                                serverTick++
-                            },
-                            onForgetServer = { server ->
-                                session.forget(server)
-                                signedIn = session.isSignedIn
-                                serverTick++
-                            },
-                            onAddServer = { signedIn = false },
-                            // The engine rejected the credential. The session has
-                            // already been cleared where that was noticed; this
-                            // is the shell catching up, so the next frame is the
-                            // sign-in screen rather than a list that cannot load.
-                            onSignedOut = { signedIn = false },
-                        )
+                        key(session.currentServerId) {
+                            Browser(
+                                session,
+                                serverTick = serverTick,
+                                onFlavourChanged = { flavour = Flavour.from(session.flavourSlug) },
+                                onSignOut = {
+                                    session.signOut()
+                                    // Not necessarily out: signing out of one of
+                                    // three lands on another, and the sign-in screen
+                                    // would be wrong.
+                                    signedIn = session.isSignedIn
+                                    serverTick++
+                                },
+                                onUseServer = { server ->
+                                    session.use(server)
+                                    signedIn = session.isSignedIn
+                                    serverTick++
+                                },
+                                onForgetServer = { server ->
+                                    session.forget(server)
+                                    signedIn = session.isSignedIn
+                                    serverTick++
+                                },
+                                onAddServer = { signedIn = false },
+                                // The engine rejected the credential. The session has
+                                // already been cleared where that was noticed; this
+                                // is the shell catching up, so the next frame is the
+                                // sign-in screen rather than a list that cannot load.
+                                onSignedOut = { signedIn = false },
+                            )
+                        }
                     } else {
                         SignInScreen(session) { signedIn = true }
                     }
@@ -161,7 +166,7 @@ private fun Browser(
     // answer that does not differ between them, and three chances for the four
     // sections to disagree about which shelf is in front.
     var libraries by remember { mutableStateOf<List<Library>>(emptyList()) }
-    var libraryId by remember { mutableStateOf<Int?>(null) }
+    var libraryId by rememberSaveable(session.root) { mutableStateOf<Int?>(null) }
     // Bumped when an edit is saved, so the screens behind it ask again rather
     // than showing what they were drawn with.
     var savedTick by remember { mutableStateOf(0) }
@@ -181,29 +186,49 @@ private fun Browser(
     // What the scanner last read, and who asked for it. Held here because the
     // scanner is a destination rather than a sheet - a screen navigates away to
     // it and the answer has to survive coming back.
-    var scannedForBrowse by remember { mutableStateOf<String?>(null) }
-    var scannedForForm by remember { mutableStateOf<String?>(null) }
+    var scannedForBrowse by rememberSaveable { mutableStateOf<String?>(null) }
+    var scannedForForm by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(session.accountName, serverTick) {
         val client = session.client()
-        profile = if (client == null) null else runCatching {
+        val serverId = session.currentServerId
+        val fetched = if (client == null) null else runCatching {
             withContext(Dispatchers.IO) { client.profile() }
         }.getOrNull()
+        fetched?.let { session.rememberAccount(serverId, it.id) }
+        profile = fetched
     }
 
     // Keyed on the instance, not on Unit: switching servers has to fetch the new
     // one's shelves, and a list left over from the last would name libraries this
     // server has never heard of.
-    LaunchedEffect(serverTick, libraryTick) {
-        libraries = runCatching {
-            withContext(Dispatchers.IO) { session.client()?.libraries() ?: emptyList() }
-        }.getOrDefault(emptyList())
-        // A library id belongs to one instance. Kept across a switch it names a
-        // shelf the new server has never heard of, which reads as an empty
-        // catalogue rather than as the wrong question.
-        if (libraryId == null || libraries.none { it.id == libraryId }) {
-            libraryId = libraries.firstOrNull()?.id
+    LaunchedEffect(serverTick, libraryTick, session.localKey) {
+        val catalog = session.catalog()
+        val cached = withContext(Dispatchers.IO) { catalog?.read()?.libraries }.orEmpty()
+        if (cached.isNotEmpty()) {
+            libraries = cached
+            if (cached.none { it.id == libraryId }) libraryId = cached.first().id
         }
+        try {
+            libraries = withContext(Dispatchers.IO) { session.client()?.libraries().orEmpty() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ApiClient.Failure) {
+            if (e.code != 0) libraries = emptyList()
+        } catch (_: Exception) {
+            libraries = emptyList()
+        }
+        if (libraries.none { it.id == libraryId }) libraryId = libraries.firstOrNull()?.id
+    }
+
+    fun scanNext() {
+        nav.popBackStack("browse", inclusive = false)
+        nav.navigate("scan/browse") { launchSingleTop = true }
+    }
+
+    fun newItem(section: Domain, shelf: Int?, barcode: String? = null) {
+        val code = barcode?.let { "&barcode=${Uri.encode(it)}" }.orEmpty()
+        nav.navigate("new/${section.slug}?shelf=${shelf ?: -1}$code") { launchSingleTop = true }
     }
 
     Scaffold(
@@ -257,6 +282,15 @@ private fun Browser(
                                     text = { Text("App access") },
                                     leadingIcon = { Icon(Icons.Filled.Key, null) },
                                     onClick = { menuOpen = false; nav.navigate("tokens") },
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Pending work") },
+                                    onClick = { menuOpen = false; nav.navigate("pending") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Download for offline use") },
+                                    onClick = { menuOpen = false; nav.navigate("offline-download") },
                                 )
 
                                 // The instance, where the account is.
@@ -517,7 +551,7 @@ private fun Browser(
                     }
 
                     if (libraryId != null) {
-                        IconButton(onClick = { nav.navigate("new/${domain.slug}") }) {
+                        IconButton(onClick = { newItem(domain, libraryId) }) {
                             Icon(Icons.Filled.Add, contentDescription = "New entry")
                         }
                     }
@@ -566,11 +600,17 @@ private fun Browser(
                     scannedCode = scannedForBrowse,
                     onScanRequested = { nav.navigate("scan/browse") },
                     onScanHandled = { scannedForBrowse = null },
+                    onAddBarcode = { code -> newItem(domain, libraryId, code) },
+                    onOpenScan = { id -> nav.navigate("item/$id?scanned=true") },
+                    onScanNext = ::scanNext,
                 )
             }
             composable(
-                "item/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                "item/{id}?scanned={scanned}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.IntType },
+                    navArgument("scanned") { type = NavType.BoolType; defaultValue = false },
+                ),
             ) { entry ->
                 val id = entry.arguments?.getInt("id") ?: 0
                 ItemDetailScreen(
@@ -582,6 +622,7 @@ private fun Browser(
                     onFitted = { nav.navigate("item/$id/fitted") },
                     onSignedOut = onSignedOut,
                     refreshKey = savedTick,
+                    onScanNext = if (entry.arguments?.getBoolean("scanned") == true) ::scanNext else null,
                 )
             }
             composable(
@@ -607,11 +648,17 @@ private fun Browser(
                     onSignedOut = onSignedOut,
                 )
             }
-            composable("new/{domain}") { entry ->
+            composable(
+                "new/{domain}?shelf={shelf}&barcode={barcode}",
+                arguments = listOf(
+                    navArgument("shelf") { type = NavType.IntType; defaultValue = -1 },
+                    navArgument("barcode") { type = NavType.StringType; nullable = true },
+                ),
+            ) { entry ->
                 val slug = entry.arguments?.getString("domain") ?: Domain.SOFTWARE.slug
                 val d = Domain.entries.firstOrNull { it.slug == slug } ?: Domain.SOFTWARE
                 NewItemScreen(
-                    session, d, libraryId,
+                    session, d, entry.arguments?.getInt("shelf")?.takeIf { it > 0 },
                     // Owned, unless the wishlist is open.
                     //
                     // Adding to a wishlist and having the entry land on the
@@ -629,6 +676,7 @@ private fun Browser(
                     // Owned is also what the engine defaults to, so the two
                     // agree.
                     initialStatus = if (wishlist) Status.WISHLIST else Status.OWNED,
+                    initialBarcode = entry.arguments?.getString("barcode"),
                     scannedCode = scannedForForm,
                     onScanRequested = { nav.navigate("scan/form") },
                     onScanHandled = { scannedForForm = null },
@@ -639,10 +687,14 @@ private fun Browser(
                     // empty fields, and its own page is where somebody was going
                     // anyway. Popped first so Back from the entry lands on the
                     // list rather than on the form that created it.
-                    onCreated = { made ->
+                    onCreated = { made, scanAnother ->
                         savedTick++
-                        nav.popBackStack()
-                        nav.navigate("item/${made.id}")
+                        if (scanAnother) scanNext()
+                        else {
+                            nav.popBackStack()
+                            val scanned = entry.arguments?.getString("barcode") != null
+                            nav.navigate("item/${made.id}?scanned=$scanned")
+                        }
                     },
                     onCancel = { nav.popBackStack() },
                     onSignedOut = onSignedOut,
@@ -715,6 +767,18 @@ private fun Browser(
                     },
                     onCancel = { nav.popBackStack() },
                 )
+            }
+            composable("pending") {
+                PendingWorkScreen(session, onBack = { nav.popBackStack() }) { work ->
+                    when (work) {
+                        is org.retrocs.retrohive.data.PendingWork.NewItem -> newItem(work.domain, work.libraryId, work.barcode)
+                        is org.retrocs.retrohive.data.PendingWork.Edit -> nav.navigate("item/${work.itemId}/edit")
+                        is org.retrocs.retrohive.data.PendingWork.Photo -> nav.navigate("item/${work.itemId}/photos")
+                    }
+                }
+            }
+            composable("offline-download") {
+                OfflineDownloadScreen(session, libraryId, onBack = { nav.popBackStack() }, onSignedOut = onSignedOut)
             }
             composable("tokens") {
                 TokensScreen(session, onDone = { nav.popBackStack() }, onSignedOut = onSignedOut)

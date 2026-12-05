@@ -48,6 +48,7 @@ fun ItemDetailScreen(
     onValuation: () -> Unit = {},
     onFitted: () -> Unit = {},
     onSignedOut: () -> Unit = {},
+    onScanNext: (() -> Unit)? = null,
     // Changes when the edit screen saves, so this refetches.
     //
     // `LaunchedEffect(itemId)` alone does not run again on the way back from the
@@ -74,10 +75,19 @@ fun ItemDetailScreen(
     /** What this entry has been worth, per band. Empty until fetched. */
     var history by remember(itemId) { mutableStateOf<Map<String, List<PricePoint>>>(emptyMap()) }
 
+    val catalog = session.catalog()
+    var showingCached by remember(itemId) { mutableStateOf(false) }
+
     LaunchedEffect(itemId, refreshKey) {
         val client = session.client() ?: return@LaunchedEffect
+        if (onScanNext != null && item == null) {
+            item = withContext(Dispatchers.IO) { catalog?.read()?.items?.firstOrNull { it.id == itemId } }
+            showingCached = item != null
+        }
         try {
             item = withContext(Dispatchers.IO) { client.item(itemId) }
+            showingCached = false
+            problem = null
             // After the entry rather than beside it: the page can draw without
             // the fittings, and a failure to read them should not stop it.
             links = runCatching {
@@ -102,7 +112,12 @@ fun ItemDetailScreen(
             session.signedOutByServer(e.message ?: "That session has ended.")
             onSignedOut()
         } catch (e: Exception) {
-            problem = e.message ?: "That did not work."
+            val cached = if (e is ApiClient.Failure && e.code == 0) withContext(Dispatchers.IO) {
+                catalog?.read()?.items?.firstOrNull { it.id == itemId }
+            } else null
+            showingCached = cached != null
+            item = cached
+            problem = if (cached == null) e.message ?: "Could not load this entry." else null
         }
     }
 
@@ -126,6 +141,9 @@ fun ItemDetailScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
+            if (onScanNext != null) TextButton(onClick = onScanNext) { Text("Scan next") }
+            if (showingCached) Text(if (onScanNext != null) "Saved entry" else "Offline · Saved entry",
+                style = MaterialTheme.typography.bodySmall)
             val cover = shown.cover?.display ?: shown.cover?.thumb
             if (cover != null) {
                 AsyncImage(

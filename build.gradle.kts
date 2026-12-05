@@ -8,9 +8,8 @@
 //
 // Kotlin stays on 1.9.24 and the Compose compiler on 1.5.14: those two are
 // matched to each other, and AGP does not constrain them. Moving Kotlin is a
-// separate change with its own compile risk, and this one is already unverified
-// here - there is no Android SDK in this environment, so the first real check of
-// these versions is `make publish-all`.
+// separate change with its own compile risk. `make release` compiles, tests and
+// assembles the debug APK, so it is the check for any change to these.
 plugins {
     id("com.android.application") version "8.7.3" apply false
     id("org.jetbrains.kotlin.android") version "1.9.24" apply false

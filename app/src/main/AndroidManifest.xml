@@ -21,11 +21,7 @@
         android:theme="@style/Theme.RetroHive">
 
         <!--
-          No cleartext traffic.
-
-          A Let's Encrypt certificate needs no exception, and an app that trusts
-          anything is a decision made once and forgotten. BUILD.md says how to
-          allow it temporarily for a plain-HTTP server on your own network.
+          The debug manifest allows HTTP only for the emulator host.
 
           allowBackup is off because the local copy is somebody's collection and
           the encrypted token store does not survive a restore to another device

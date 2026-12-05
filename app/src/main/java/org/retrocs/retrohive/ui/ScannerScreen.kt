@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -52,6 +53,24 @@ fun ScannerScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var manual by remember { mutableStateOf(false) }
+    var barcode by remember { mutableStateOf("") }
+    if (manual) {
+        AlertDialog(
+            onDismissRequest = { manual = false },
+            title = { Text("Enter barcode") },
+            text = {
+                OutlinedTextField(barcode, { barcode = it }, label = { Text("Barcode") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = { onFound(barcode.trim()) }, enabled = barcode.isNotBlank()) {
+                    Text("Use barcode")
+                }
+            },
+            dismissButton = { TextButton(onClick = { manual = false }) { Text("Cancel") } },
+        )
+    }
+
     var asked by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -67,12 +86,14 @@ fun ScannerScreen(
             TopAppBar(
                 title = { Text(title) },
                 navigationIcon = { TextButton(onClick = onCancel) { Text("Cancel") } },
+                actions = { TextButton(onClick = { manual = true }) { Text("Type code") } },
             )
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
             when {
-                granted -> CameraPreview(onFound)
+                granted && !manual -> CameraPreview(onFound)
+                granted -> Unit
                 asked -> Text(
                     // Refused, which is a decision rather than an error. Said
                     // plainly, with the way forward that does not need a camera.
@@ -99,16 +120,22 @@ fun ScannerScreen(
 }
 
 @Composable
+@androidx.annotation.OptIn(ExperimentalGetImage::class)
 private fun CameraPreview(onFound: (String) -> Unit) {
-    val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     // One code per presentation. A barcode in view is decoded many times a
     // second, and without this the screen would try to close on every frame.
     val handled = remember { mutableStateOf(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
 
+    val latestOnFound by rememberUpdatedState(onFound)
+    val lifecycle = remember { CameraPreviewLifecycle() }
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            lifecycle.active = false
+            lifecycle.release?.invoke()
+            executor.shutdown()
+        }
     }
 
     AndroidView(
@@ -117,6 +144,7 @@ private fun CameraPreview(onFound: (String) -> Unit) {
             val view = PreviewView(ctx)
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
+                if (!lifecycle.active) return@addListener
                 val provider = future.get()
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(view.surfaceProvider)
@@ -137,9 +165,9 @@ private fun CameraPreview(onFound: (String) -> Unit) {
                     scanner.process(image)
                         .addOnSuccessListener { codes ->
                             val value = codes.firstOrNull { wanted(it) }?.rawValue?.trim()
-                            if (!value.isNullOrEmpty() && !handled.value) {
+                            if (lifecycle.active && !value.isNullOrEmpty() && !handled.value) {
                                 handled.value = true
-                                onFound(value)
+                                latestOnFound(value)
                             }
                         }
                         // Closed in a completion listener rather than after the
@@ -147,12 +175,21 @@ private fun CameraPreview(onFound: (String) -> Unit) {
                         // closing it first gives it nothing to read.
                         .addOnCompleteListener { proxy.close() }
                 }
-                provider.unbindAll()
                 provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                lifecycle.release = {
+                    analysis.clearAnalyzer()
+                    provider.unbind(preview, analysis)
+                    scanner.close()
+                }
             }, ContextCompat.getMainExecutor(ctx))
             view
         },
     )
+}
+
+private class CameraPreviewLifecycle {
+    var active = true
+    var release: (() -> Unit)? = null
 }
 
 /** The formats printed on the things this catalogues. */

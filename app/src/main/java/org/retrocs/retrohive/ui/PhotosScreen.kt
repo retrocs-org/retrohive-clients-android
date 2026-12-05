@@ -1,6 +1,6 @@
 package org.retrocs.retrohive.ui
 
-import android.net.Uri
+import android.util.AtomicFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -61,15 +61,30 @@ fun PhotosScreen(
     var loading by remember { mutableStateOf(true) }
     var problem by remember { mutableStateOf<String?>(null) }
 
-    // The picked image, held while its kind and caption are chosen. Uploading
-    // straight from the picker would file every photograph as "Other" with no
-    // caption, which is the state somebody then corrects one at a time.
-    var pending by remember { mutableStateOf<Uri?>(null) }
-    var kind by remember { mutableStateOf(ImageKind.BOX_FRONT) }
-    var caption by remember { mutableStateOf("") }
+    val draft = remember(session.localKey, itemId) { session.draft("photo:$itemId") }
+    val photo = remember(session.localKey, itemId) { session.pendingPhoto(itemId) }
+    val restored = remember(draft) { draft?.read().orEmpty() }
+    var pending by remember(photo) { mutableStateOf(photo?.isFile == true) }
+    var kind by remember(draft) { mutableStateOf(restored["kind"]?.let(ImageKind::from) ?: ImageKind.BOX_FRONT) }
+    var caption by remember(draft) { mutableStateOf(restored["caption"].orEmpty()) }
+    var failed by remember(draft) { mutableStateOf(restored["failed"] == "true") }
     var uploading by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     var kindOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    if (pending) {
+        val fields = mapOf("kind" to kind.slug, "caption" to caption, "failed" to failed.toString())
+        SideEffect { draft?.write(fields) }
+    }
+
+    fun clearPending() {
+        photo?.let { AtomicFile(it).delete() }
+        draft?.write(emptyMap())
+        pending = false
+        caption = ""
+        failed = false
+    }
 
     /**
      * The first kind this entry has no photograph of.
@@ -90,11 +105,35 @@ fun PhotosScreen(
     val pick = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            pending = uri
-            // Chosen when the picture arrives rather than when the screen opens:
-            // the list has loaded by then, and it is what the answer depends on.
-            kind = firstUnused()
+        if (uri != null && photo != null) {
+            importing = true
+            problem = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        photo.parentFile?.mkdirs()
+                        val file = AtomicFile(photo)
+                        val stream = file.startWrite()
+                        try {
+                            val source = context.contentResolver.openInputStream(uri)
+                                ?: throw ApiClient.Failure("That photograph could not be read.")
+                            source.use { it.copyTo(stream) }
+                            file.finishWrite(stream)
+                        } catch (e: Exception) {
+                            file.failWrite(stream)
+                            throw e
+                        }
+                    }
+                    kind = firstUnused()
+                    pending = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    problem = e.message ?: "Could not keep a copy of that photograph."
+                } finally {
+                    importing = false
+                }
+            }
         }
     }
 
@@ -131,27 +170,25 @@ fun PhotosScreen(
     LaunchedEffect(itemId) { load() }
 
     fun upload() {
-        val uri = pending ?: return
+        if (!pending || uploading || photo == null) return
         val client = session.client() ?: return
+        val selectedKind = kind
+        val selectedCaption = caption
         uploading = true
         problem = null
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: throw ApiClient.Failure("That photograph could not be read.")
                 withContext(Dispatchers.IO) {
-                    client.uploadImage(
-                        itemId, bytes,
-                        "photo-${System.currentTimeMillis()}.jpg",
-                        kind, caption,
-                    )
+                    val bytes = photo.readBytes()
+                    try {
+                        client.uploadImage(itemId, bytes, "retrohive-photo.jpg", selectedKind, selectedCaption)
+                    } catch (e: ApiClient.Failure) {
+                        // This retry can follow a successful upload whose response was lost.
+                        if (e.code != 422 || e.message?.endsWith("is already attached to this entry.") != true) throw e
+                        emptyList<ItemImage>()
+                    }
                 }
-                // Reloaded first, then reset. The next kind is guessed from what
-                // the entry has, and guessing before the list has caught up would
-                // guess from a list missing the picture just added - offering the
-                // kind that was used a moment ago.
-                pending = null; caption = ""
+                clearPending()
                 dirty = true
                 load()
                 kind = firstUnused()
@@ -161,9 +198,11 @@ fun PhotosScreen(
                 session.signedOutByServer(e.message ?: "That session has ended.")
                 onSignedOut()
             } catch (e: Exception) {
-                problem = e.message ?: "That did not work."
+                failed = true
+                problem = e.message ?: "Could not upload the photograph."
+            } finally {
+                uploading = false
             }
-            uploading = false
         }
     }
 
@@ -179,8 +218,8 @@ fun PhotosScreen(
                     // discard reads as a control that has stopped working. The
                     // way to add another is to finish with this one, which the
                     // buttons below already say.
-                    if (pending == null) {
-                        IconButton(onClick = {
+                    if (!pending && photo != null) {
+                        IconButton(enabled = !importing, onClick = {
                             pick.launch(
                                 androidx.activity.result.PickVisualMediaRequest(
                                     ActivityResultContracts.PickVisualMedia.ImageOnly
@@ -195,20 +234,21 @@ fun PhotosScreen(
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            pending?.let { uri ->
+            if (pending) {
                 item {
                     Column(Modifier.padding(20.dp)) {
-                        Text("Ready to add", style = MaterialTheme.typography.labelLarge)
+                        Text(if (failed) "Upload failed · Photo saved on this device" else "Photo saved on this device",
+                            style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(8.dp))
                         AsyncImage(
-                            model = uri,
+                            model = photo,
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
                                 .clip(RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.height(12.dp))
-                        ExposedDropdownMenuBox(kindOpen, { kindOpen = it }) {
+                        ExposedDropdownMenuBox(kindOpen, { if (!uploading) kindOpen = it }) {
                             OutlinedTextField(
                                 value = kind.label,
                                 onValueChange = {},
@@ -229,6 +269,7 @@ fun PhotosScreen(
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = caption,
+                            enabled = !uploading,
                             onValueChange = { caption = it },
                             label = { Text("Caption") },
                             singleLine = true,
@@ -247,11 +288,11 @@ fun PhotosScreen(
                             enabled = !uploading,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (uploading) "Adding…" else "Add this photo")
+                            Text(if (uploading) "Uploading…" else if (failed) "Retry upload" else "Upload photo")
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { pending = null; caption = ""; kind = firstUnused() },
+                            onClick = { clearPending(); problem = null; kind = firstUnused() },
                             enabled = !uploading,
                             modifier = Modifier.fillMaxWidth(),
                         ) {

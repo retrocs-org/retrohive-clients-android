@@ -1,7 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+// Release signing, from a properties file that never lives in this repository:
+//
+//   storeFile=/Users/you/.retrohive/upload.jks
+//   storePassword=...
+//   keyAlias=upload
+//   keyPassword=...
+//
+// at ~/.retrohive/android-signing.properties, or wherever RETROHIVE_SIGNING
+// points. Without it, release builds are simply unsigned - debug builds and
+// `make release` never need it; `make bundle` does, and says so.
+val signingFile = file(System.getenv("RETROHIVE_SIGNING")
+    ?: "${System.getProperty("user.home")}/.retrohive/android-signing.properties")
+val signing = signingFile.takeIf { it.isFile }?.let { f ->
+    Properties().apply { f.inputStream().use { load(it) } }
 }
 
 android {
@@ -42,12 +60,27 @@ android {
         // build over a missing integer.
         versionCode = rootProject.file("BUILDNUMBER").takeIf { it.exists() }
             ?.readText()?.trim()?.toIntOrNull() ?: 0
-        versionName = "1.0.0"
+        versionName = rootProject.file("VERSION").readText().trim().also {
+            require(it.isNotEmpty()) { "VERSION must contain the app version name." }
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        signing?.let { props ->
+            create("release") {
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
+            // Null when there is no signing file: an unsigned release, as before.
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -135,4 +168,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
